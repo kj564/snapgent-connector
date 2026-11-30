@@ -1097,35 +1097,20 @@ class Bridge:
                     raise RuntimeError("MCP server args must be an array of strings.")
                 if not isinstance(env, dict) or not all(isinstance(k, str) for k in env):
                     raise RuntimeError("MCP server env must be an object.")
-                # ── Command safety: reject shell metacharacters and require the
-                # command to be a known interpreter or a file next to the bridge.
-                # This prevents add_server from being used as a code execution
-                # vector by a client that passes the Origin check.
-                SAFE_INTERPRETERS = {"python", "python3", "py", "node", "bun"}
-                cmd_base = command.strip().replace("\\", "/").split("/")[-1].lower()
-                cmd_no_ext = cmd_base.rsplit(".", 1)[0] if "." in cmd_base else cmd_base
-                is_interpreter = cmd_no_ext in SAFE_INTERPRETERS
-                # If not an interpreter, the command must be a .exe or .py file
-                # that exists in the same directory as this bridge script.
-                if not is_interpreter:
-                    cmd_path = Path(command).resolve()
-                    bridge_dir = Path(__file__).resolve().parent
-                    try:
-                        cmd_path.relative_to(bridge_dir)
-                    except ValueError:
-                        raise RuntimeError(
-                            "MCP server command must be 'python'/'node' or a "
-                            ".exe/.py file in the NexusAgent directory."
-                        )
-                    if cmd_path.suffix.lower() not in (".exe", ".py"):
-                        raise RuntimeError("Command file must be .exe or .py.")
-                    if not cmd_path.exists():
-                        raise RuntimeError(f"Command file not found: {command}")
-                # Reject shell metacharacters in args (prevent injection)
-                SHELL_METACHARS = set(';|&$`<>(){}!\n\r')
-                for arg in args:
-                    if any(c in arg for c in SHELL_METACHARS):
-                        raise RuntimeError("Args must not contain shell metacharacters.")
+                # add_server is disabled by default. It stores arbitrary commands
+                # to config.json and the bridge executes them — that is a code
+                # execution vector for any client that passes the Origin check.
+                # The previous "SAFE_INTERPRETERS" filter was false security: a
+                # file named python.exe can be anything, and an interpreter that
+                # passes the check can still run arbitrary scripts.
+                # To enable: set ZS_BRIDGE_ALLOW_ADD_SERVER=1
+                # Then edit config.json by hand (the intended workflow).
+                ALLOW_ADD_SERVER = os.environ.get("ZS_BRIDGE_ALLOW_ADD_SERVER") == "1"
+                if not ALLOW_ADD_SERVER:
+                    raise RuntimeError(
+                        "add_server is disabled for security. Edit config.json "
+                        "by hand, or set ZS_BRIDGE_ALLOW_ADD_SERVER=1 to enable."
+                    )
                 servers[server_id] = {"command": command, "args": args, "env": env}
             temp_path = CONFIG_PATH.with_suffix(".json.tmp")
             temp_path.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

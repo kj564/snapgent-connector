@@ -514,9 +514,67 @@ def run_command(command: str, args: Optional[List[str]] = None) -> str:
 
 
 def run_terminal(command: str, timeout: int = 60) -> str:
-    """Run ANY shell command in the workspace — full terminal access like Claude Code."""
+    """Run ANY shell command in the workspace — full terminal access like Claude Code.
+
+    CODE-ENFORCED SAFETY (not prompt-based):
+    - BLOCKLIST: commands matching dangerous patterns are REJECTED outright.
+      The model cannot override this, regardless of what the prompt says or
+      what a web page injects. This is the 'policy enforced by code' pattern.
+    - WARNLIST: commands that are allowed but get a warning prefix in the output.
+    - The blocklist catches both the command itself and piped/chained variants.
+    """
     if not command.strip():
         raise ValueError("Command cannot be empty.")
+
+    # ── Code-enforced blocklist (always blocked, no override) ──────────────
+    # These patterns are rejected regardless of context. The model cannot
+    # bypass them, and a web page that injects "run rm -rf /" into the
+    # conversation cannot trigger them through the agent.
+    BLOCKED_PATTERNS = [
+        r"\brm\s+-rf\s+[/\\]",          # rm -rf / or rm -rf \
+        r"\brm\s+-rf\s+~",              # rm -rf ~
+        r"\brm\s+-rf\s+\*",             # rm -rf *
+        r"\brm\s+-rf\s+\.\s*$",         # rm -rf .
+        r"\bformat\s+[a-z]:",           # format C:
+        r"\bshutdown\b",                # shutdown /r /t 0
+        r"\breboot\b",                  # reboot
+        r"\bhalt\b",                    # halt
+        r"\bmkfs\b",                    # mkfs.ext4 /dev/sda
+        r"\bdd\s+if=.*of=/dev/",        # dd if=... of=/dev/sda
+        r"\b:\(\)\s*\{",                # fork bomb :(){ :|:& };:
+        r"\breg\s+delete\s+/f",         # reg delete /f (Windows registry wipe)
+        r"\bdel\s+/[fsq]\s+/[sq]\s+[/\\]",  # del /f /s /q \
+        r"\brmdir\s+/s\s+/q\s+[/\\]",   # rmdir /s /q \
+        r"\bgit\s+push\s+--force\s+origin\s+main\b",  # force-push to main
+        r"\bgit\s+push\s+-f\s+origin\s+main\b",
+        r"\bnpm\s+publish\b",           # npm publish (could leak package)
+        r"\bpip\s+install\s+--upgrade\s+pip\b",  # pip self-upgrade (breaks env)
+        r"\bcurl\s+.*\|\s*(sh|bash|python)\b",   # curl | sh (remote exec)
+        r"\bwget\s+.*\|\s*(sh|bash|python)\b",   # wget | sh
+    ]
+    cmd_lower = command.lower()
+    for pattern in BLOCKED_PATTERNS:
+        if re.search(pattern, cmd_lower, re.IGNORECASE):
+            raise ValueError(
+                f"BLOCKED by safety policy: '{command[:80]}' matches a dangerous pattern. "
+                f"This command is refused by code, not by prompt. "
+                f"If you genuinely need this, the user must run it manually in their terminal."
+            )
+
+    # ── Warnlist (allowed but flagged in output) ───────────────────────────
+    WARN_PATTERNS = [
+        (r"\bgit\s+push\b", "git push — make sure you're pushing the right branch"),
+        (r"\bgit\s+commit\b", "git commit — verify the staged changes are correct"),
+        (r"\bnpm\s+install\b", "npm install — this modifies package-lock.json"),
+        (r"\bpip\s+install\b", "pip install — this modifies your Python environment"),
+        (r"\bdelete\b.*\bfile\b", "file deletion in terminal"),
+        (r"\btruncate\b", "truncate — this can destroy file contents"),
+    ]
+    warnings = []
+    for pattern, msg in WARN_PATTERNS:
+        if re.search(pattern, cmd_lower, re.IGNORECASE):
+            warnings.append(msg)
+
     root = get_root()
     if os.name == "nt":
         result = subprocess.run(
@@ -543,6 +601,8 @@ def run_terminal(command: str, timeout: int = 60) -> str:
             check=False,
         )
     output = ""
+    if warnings:
+        output += "[SAFETY WARNING] " + "; ".join(warnings) + "\n"
     if result.stdout:
         output += result.stdout
     if result.stderr:

@@ -1871,7 +1871,9 @@
           // A huge read_file or search_files result can consume the model's entire
           // context window in one turn. Truncate to MAX_RESULT_CHARS and tell it
           // to use read_file_lines(start_line, end_line) for the rest.
-          if (toSend.length > MAX_RESULT_CHARS) {
+          // list_commands is EXEMPT: it carries the tool catalogue the model needs
+          // to function, and truncating it would strip tool names/schemas.
+          if (call.tool !== "list_commands" && toSend.length > MAX_RESULT_CHARS) {
             const originalLen = toSend.length;
             toSend = toSend.slice(0, MAX_RESULT_CHARS) +
               `\n...[RESULT TRUNCATED: ${originalLen} chars total, showing ${MAX_RESULT_CHARS}. ` +
