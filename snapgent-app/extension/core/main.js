@@ -2366,7 +2366,7 @@
   function systemPrompt() {
     return ZS.buildSystemPrompt({
       siteName: P.displayName,
-      customPrompt: ui.getCustomPrompt(),
+      customPrompt: ui.getCustomPrompt() + (projectContext ? `\n\nPROJECT CONTEXT (from CLAUDE.md):\n${projectContext}` : ""),
       providerNotes: P.promptExtra || "",
       targetServer: selectedTargetId,
       targetName: ui.getTargetName(),

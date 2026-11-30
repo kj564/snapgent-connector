@@ -1,38 +1,26 @@
-﻿# Local-only folders
-Compressed/
-Deprecated/
-ExtensionPresentation/
-herdodp/
-presentation/
-config.json
+# Build artifacts
+*.exe
+*.spec
+__pycache__/
+*.pyc
 
-# Build output and local backups
-routergent/
-dist_tmp/
-build_tmp/
-dist_v394/
-build_v394/
-bridge.exe.bak
-bridge.exe.pre-fix
-bridge.py.bak
-dist-fix/
-build-fix/
-vscode_mcp.exe.old
-config.json.bak-*
-
-# Zip files
-*.zip
-
-# Local dev / diagnostic tools
-probe.py
-logs/
-devtools/
-
-# System files
+# OS files
 .DS_Store
 Thumbs.db
-desktop.ini
-__pycache__/
 
-# Editor local backups
-*.bak-*
+# IDE
+.vscode/
+.idea/
+
+# Node
+node_modules/
+snapgent-app/node_modules/
+
+# Skills (user-installed, not tracked)
+.snapgent/skills/
+.nexusagent/skills/
+.claude/skills/
+
+# Lock files (keep package.json, not lockfiles)
+snapgent-app/package-lock.json
+bun.lock
