@@ -30,6 +30,13 @@ if defined OLDPID (
 
 if exist "%~dp0bridge.exe" goto run_exe
 
+REM ── Extension ID lock (optional but recommended) ──────────────────────────
+REM Find your extension ID in chrome://extensions (Developer mode).
+REM Set ONLY the ID string, NOT the chrome-extension:// prefix.
+REM Example: set "ZS_BRIDGE_EXTENSION_IDS=abcdefghijklmnopabcdefghijklmnop"
+REM Leave empty (or comment out) to allow any extension origin.
+REM set "ZS_BRIDGE_EXTENSION_IDS="
+
 where python >nul 2>nul
 if errorlevel 1 goto no_python
 python -c "import websockets, aiohttp" >nul 2>nul

@@ -277,6 +277,12 @@
     // upcoming submitAndGetBase/typeAndSend call to attach as the LAST step
     // before sending (see the comment in runTool's r.images branch).
     pendingImages: null,
+    // ── Context budget management ──────────────────────────────────────────
+    // Cumulative chars of tool results injected this session. When this
+    // exceeds CONTEXT_BUDGET_CHARS, the next result carries a checkpoint
+    // nudge telling the AI to save state via memory_save + plan_set.
+    contextChars: 0,
+    contextResults: 0,
     // BARE names of tools observed to return images at least once this session.
     // For the KNOWN Roblox vision tool (screen_capture) toolCategory already
     // gives the "screen" chip optimistically at run time; a custom MCP tool's
@@ -1584,6 +1590,18 @@
     // Re-send the command list after this many successful tool calls. Kept high
     // so the reminder does not bloat the context too often.
     const REMIND_TOOLS_EVERY = 20;
+  // ── Context budget: truncate large tool results + auto-checkpoint ────────
+  // When a tool result exceeds MAX_RESULT_CHARS, it is truncated and a note
+  // tells the AI to use read_file_lines for the full content. When cumulative
+  // session chars exceed CONTEXT_BUDGET_CHARS, the next result carries a
+  // checkpoint nudge: "save your progress with plan_set + memory_save".
+  const MAX_RESULT_CHARS = 12000;
+  const CONTEXT_BUDGET_CHARS = 60000;
+  const CONTEXT_CHECKPOINT_NUDGE =
+    "\n\n[CONTEXT BUDGET] This session is getting long. To preserve your work across a chat reset:\n" +
+    "1. Call plan_set with your current goal, done steps, next step, and key file paths.\n" +
+    "2. Call memory_save (kind='long') for any important decision or fact you learned.\n" +
+    "3. Then continue with the next tool call.";
     ui.showStop(true);
     P.setInputLock(true); // prevent user from typing while the agent is active
     ui.inputCover(true);  // keep the "Agent is working" cover up for the WHOLE loop
@@ -1849,6 +1867,28 @@
           // without it looking like a new result to act on. Errors don't count
           // (they already restate what's wrong) and list_commands is redundant.
           let toSend = feedback;
+          // ── Context budget: truncate large results ──────────────────────────
+          // A huge read_file or search_files result can consume the model's entire
+          // context window in one turn. Truncate to MAX_RESULT_CHARS and tell it
+          // to use read_file_lines(start_line, end_line) for the rest.
+          if (toSend.length > MAX_RESULT_CHARS) {
+            const originalLen = toSend.length;
+            toSend = toSend.slice(0, MAX_RESULT_CHARS) +
+              `\n...[RESULT TRUNCATED: ${originalLen} chars total, showing ${MAX_RESULT_CHARS}. ` +
+              `Use read_file_lines with start_line/end_line to read specific sections.]`;
+            diag("result.truncated", { tool: call.tool, original: originalLen, kept: MAX_RESULT_CHARS });
+          }
+          // ── Context budget: cumulative tracking + auto-checkpoint nudge ─────
+          // Track total chars injected this session. When it exceeds the budget,
+          // append a checkpoint nudge telling the AI to save state.
+          A.contextChars += toSend.length;
+          A.contextResults++;
+          if (A.contextChars > CONTEXT_BUDGET_CHARS) {
+            toSend += CONTEXT_CHECKPOINT_NUDGE;
+            // Reset the counter so the nudge fires periodically, not every turn
+            A.contextChars = 0;
+            diag("context.checkpoint", { results: A.contextResults, budget: CONTEXT_BUDGET_CHARS });
+          }
           if (!isErr && call.tool !== "list_commands" && A.toolList.length) {
             A.toolCallsSinceReminder++;
             if (A.toolCallsSinceReminder >= REMIND_TOOLS_EVERY) {
