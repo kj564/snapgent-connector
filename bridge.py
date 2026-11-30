@@ -9,7 +9,7 @@ import os
 import re
 import signal
 import socket
-import subprocess
+import subprocess  # retained for potential future use; Roblox process detection removed
 import sys
 import time
 from pathlib import Path
@@ -48,6 +48,11 @@ EXTRA_ORIGINS = tuple(
     for origin in os.environ.get("ZS_BRIDGE_EXTRA_ORIGINS", "").split(",")
     if origin.strip()
 )
+EXTENSION_IDS = tuple(
+    i.strip().lower()
+    for i in os.environ.get("ZS_BRIDGE_EXTENSION_IDS", "").split(",")
+    if i.strip()
+)
 
 
 def _origin_allowed(origin: Optional[str]) -> bool:
@@ -59,7 +64,11 @@ def _origin_allowed(origin: Optional[str]) -> bool:
     if candidate in EXTRA_ORIGINS:
         return True
     scheme, separator, rest = candidate.partition("://")
-    return bool(separator) and bool(rest) and scheme in EXTENSION_ORIGIN_SCHEMES
+    if not (separator and rest and scheme in EXTENSION_ORIGIN_SCHEMES):
+        return False
+    if EXTENSION_IDS:
+        return rest.rstrip("/") in EXTENSION_IDS
+    return True
 
 
 def _websocket_origin(websocket: Any) -> Optional[str]:
@@ -1053,28 +1062,7 @@ class Bridge:
         return None, name
 
     async def _studio_status(self) -> Tuple[Optional[bool], Optional[bool], Optional[bool]]:
-        studio_server = self.servers.get("roblox")
-        studio_proc = await _process_running("RobloxStudioBeta.exe" if os.name == "nt" else "RobloxStudio")
-        if not studio_server or not studio_server.alive:
-            return None, None, studio_proc
-        if not any(tool["name"] == "get_studio_state" for tool in studio_server.tools):
-            return None, None, studio_proc
-        try:
-            result = await studio_server.call_tool("get_studio_state", {}, 8)
-        except (asyncio.TimeoutError, RuntimeError, OSError, ValueError):
-            return False, studio_proc, studio_proc
-        text = " ".join(
-            item.get("text", "")
-            for item in result.get("content", [])
-            if isinstance(item, dict) and isinstance(item.get("text"), str)
-        )
-        if result.get("isError") or re.search(
-            r"Unable to find an active Studio instance|previously active Studio has disconnected",
-            text,
-            re.IGNORECASE,
-        ):
-            return False, studio_proc, studio_proc
-        return True, True, studio_proc
+        return None, None, None  # Roblox Studio support removed
 
     async def _change_server(
         self, websocket: Any, request: Dict[str, Any], remove: bool
@@ -1126,34 +1114,6 @@ class Bridge:
                 websocket,
                 {"type": "server_changed", "id": request_id, "ok": False, "error": str(error)},
             )
-
-
-async def _process_running(process_name: str) -> Optional[bool]:
-    try:
-        if os.name == "nt":
-            result = await asyncio.to_thread(
-                subprocess_run,
-                ["tasklist", "/FI", f"IMAGENAME eq {process_name}", "/NH"],
-                5,
-            )
-            return process_name.lower() in result.lower()
-        result = await asyncio.to_thread(subprocess_run, ["pgrep", "-f", process_name], 5)
-        return bool(result.strip())
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-
-
-def subprocess_run(command: List[str], timeout: int) -> str:
-    result = subprocess.run(
-        command,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout,
-        check=False,
-    )
-    return result.stdout
 
 
 def _build_stream_app(hub: "EventHub") -> Any:

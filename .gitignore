@@ -24,3 +24,9 @@ snapgent-app/node_modules/
 # Lock files (keep package.json, not lockfiles)
 snapgent-app/package-lock.json
 bun.lock
+
+# Memory server data (user-private, never commit)
+memory/
+
+# Logs
+logs/
