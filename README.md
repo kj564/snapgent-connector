@@ -60,12 +60,199 @@ Meta AI (browser) ──plain JSON──▶ NexusAgent extension ──WebSocket
 
 ## Install (Windows)
 
-1. Download the latest release
-2. Run `start.bat` — starts the local bridge + MCP server
-3. Load `snapgent-extension/` folder in Chrome/Edge (`chrome://extensions` → Developer mode → Load unpacked)
-4. Open [meta.ai](https://www.meta.ai) in your browser
-5. Pick a VS Code target in the NexusAgent bar
-6. Start chatting — Meta AI now has full computer access
+### Prerequisites
+
+- **Windows 10/11** (64-bit)
+- **Python 3.8+** — download from [python.org](https://python.org). During install, tick **"Add Python to PATH"**. Verify: open Command Prompt, type `python --version`.
+- **Google Chrome or Microsoft Edge** (Firefox 128+ also works)
+- **Visual Studio Code** (or VSCodium / Code - OSS) — download from [code.visualstudio.com](https://code.visualstudio.com)
+
+### Step 1 — Clone the repo
+
+```bat
+git clone https://github.com/kj564/snapgent-connector.git
+cd snapgent-connector
+```
+
+Or download as ZIP: green **Code** button → **Download ZIP** → extract.
+
+### Step 2 — Install Python dependencies
+
+The bridge needs `websockets` and `aiohttp`. `start.bat` auto-installs them on first run, but you can do it manually:
+
+```bat
+python -m pip install websockets aiohttp
+```
+
+Verify:
+```bat
+python -c "import websockets, aiohttp; print('OK')"
+```
+
+### Step 3 — Open a project in VS Code
+
+Open any folder in VS Code (File → Open Folder). The bridge auto-detects the active workspace. If VS Code is not open or no folder is loaded, the MCP server will refuse to start.
+
+### Step 4 — Run the bridge
+
+Double-click **`start.bat`** in the repo folder. You should see:
+
+```
+  Configuring MCP servers...
+  vscode MCP configured: python C:\...\vscode_mcp.py
+  memory MCP configured: python C:\...\memory_mcp.py
+  Open a project in VS Code before starting the agent from the chat bar.
+
+  NexusAgent bridge is running. Keep this window open.
+```
+
+Leave this window open. It runs the WebSocket bridge on port 17613.
+
+If you see an error:
+- **"vscode_mcp.exe or vscode_mcp.py was not found"** — you're not in the right folder. `cd` into the cloned repo.
+- **"Python 3 was not found"** — Python is not in PATH. Reinstall with "Add to PATH" checked.
+- **Port 17613 already in use** — a previous bridge is still running. `start.bat` kills it automatically, but if it persists, run `taskkill /F /IM python.exe` (careful: kills all Python processes).
+
+### Step 5 — Load the browser extension
+
+#### Chrome / Edge
+
+1. Open `chrome://extensions` (or `edge://extensions` in Edge)
+2. Turn on **Developer mode** (toggle in the top-right corner)
+3. Click **Load unpacked**
+4. Select the **`snapgent-extension`** folder inside the cloned repo
+5. The NexusAgent icon appears in your toolbar
+
+#### Firefox
+
+1. Open `about:debugging`
+2. Click **This Firefox** → **Load Temporary Add-on**
+3. Select `snapgent-extension/manifest.json`
+4. The extension loads temporarily (until Firefox restarts)
+
+### Step 6 — Lock the bridge to your extension (recommended)
+
+This prevents any other web page from connecting to your bridge.
+
+1. In `chrome://extensions`, find NexusAgent
+2. Copy the **ID** (a 32-character string like `abcdefghijklmnopabcdefghijklmnop`)
+3. Edit `start.bat` in the repo folder
+4. Find this line (around line 38):
+   ```bat
+   REM set "ZS_BRIDGE_EXTENSION_IDS="
+   ```
+5. Uncomment it and paste your ID:
+   ```bat
+   set "ZS_BRIDGE_EXTENSION_IDS=abcdefghijklmnopabcdefghijklmnop"
+   ```
+6. Restart `start.bat` (close the old window, run it again)
+
+**Important:** Set ONLY the ID string. Do NOT include `chrome-extension://` prefix.
+
+The ID changes if you load the extension from a different folder path. If the bar stops connecting after moving the repo, update the ID.
+
+### Step 7 — Open Meta AI
+
+1. Go to [meta.ai](https://www.meta.ai) in Chrome/Edge
+2. You should see the **NexusAgent bar** appear at the bottom of the chat (a thin bar with a "Start" button)
+3. If you don't see it, reload the page (F5)
+
+### Step 8 — Select the VS Code target
+
+1. In the NexusAgent bar, you'll see a **target dropdown** (defaults to "None")
+2. Click it and select **VS Code**
+3. The bar should show "Connected" with the number of available tools
+
+### Step 9 — Start the agent
+
+1. Type a message in Meta AI like: **"List the files in my workspace"**
+2. Meta AI will write a JSON command in its reply
+3. The NexusAgent bar shows a chip with the tool name and a spinner
+4. The result is injected back into the chat
+5. Meta AI reads the result and continues working
+
+### Step 10 — Verify it works
+
+Try these commands in Meta AI chat:
+
+| Say this | What happens |
+|---|---|
+| "List the files in my workspace" | Meta AI calls `list_dir` and shows your project files |
+| "Read the file src/main.js" | Meta AI calls `read_file` and reads the file |
+| "What's the git status?" | Meta AI calls `git_status` and shows uncommitted changes |
+| "Create a file called hello.txt with 'Hello World'" | Meta AI calls `create_file` |
+| "Run npm --version in the terminal" | Meta AI calls `run_terminal` |
+
+---
+
+### Upgrading from an older release
+
+If you had the old snapgentV3 installed:
+
+1. **Remove the old extension** from `chrome://extensions`
+2. **Clean up config.json**: open `config.json` in the repo folder. Remove any entries for `roblox`, `effectcraft`, `figcraft`, `rea`, or `word` from the `mcpServers` block. Keep only `vscode` and `memory`.
+3. **Load the new `snapgent-extension/` folder** (Step 5 above)
+4. **Run `start.bat`** — it reconfigures `config.json` with the new servers
+
+Example clean `config.json`:
+```json
+{
+  "mcpServers": {
+    "vscode": {
+      "command": "python",
+      "args": ["C:\\path\\to\\vscode_mcp.py"],
+      "env": {}
+    },
+    "memory": {
+      "command": "python",
+      "args": ["C:\\path\\to\\memory_mcp.py"],
+      "env": {}
+    }
+  }
+}
+```
+
+---
+
+### Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| **Bar doesn't appear on meta.ai** | Reload the page (F5). Check the extension is enabled in `chrome://extensions`. |
+| **"Bridge offline"** | `start.bat` is not running, or Python is not in PATH. Re-run `start.bat`. |
+| **"VS Code MCP server offline"** | VS Code is not open, or no folder is opened. Open a folder in VS Code. |
+| **Bar shows "None" target** | Click the dropdown and select "VS Code". The agent won't run commands until you pick a target. |
+| **Meta AI refuses to write JSON** | The system prompt is injected on the first turn. If Meta AI is confused, start a new chat. The bar shows "Starting Up" during injection. |
+| **Extension ID changed** | You moved the repo folder. Get the new ID from `chrome://extensions` and update `start.bat`. |
+| **"add_server is disabled"** | This is by design. Edit `config.json` by hand to add MCP servers. |
+| **Tool result is truncated** | Results over 12000 chars are cut. Meta AI can use `read_file_lines` with line ranges to read specific sections. |
+| **Port 17613 conflict** | Close all `start.bat` windows. Run `taskkill /F /IM python.exe` if needed. Restart. |
+
+---
+
+### How to use memory
+
+The memory server (`memory_mcp.py`) gives Meta AI persistent memory across chat resets. To enable it, add this to a `CLAUDE.md` file in your workspace root:
+
+```markdown
+# Agent Memory Rules
+
+At the start of a new chat:
+1. Call plan_get to read the current task plan
+2. Call memory_recent to see recent memories
+
+Before re-reading files:
+3. Call memory_search to check if you already learned something relevant
+
+After each milestone:
+4. Call plan_set with: goal, done steps, next step, key file paths
+5. Call memory_save (kind='long') for important decisions or facts
+```
+
+The memory data is stored in `memory/` (gitignored, user-private). You can browse it as Markdown files:
+- `memory/MEMORY.md` — durable knowledge
+- `memory/notes/YYYY-MM-DD.md` — daily logs
+- `memory/plans/<project>.md` — task plans
 
 ---
 
