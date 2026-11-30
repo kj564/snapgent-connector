@@ -2159,6 +2159,8 @@
   let workspaceSkills = [];
   // Every skill found on disk (enabled or not), for the Skills settings popup.
   let allSkills = [];
+  // Project context loaded from CLAUDE.md (Claude Code compatible).
+  let projectContext = "";
   // Persisted map { skillName: boolean }. A skill never toggled counts as enabled.
   const SKILLS_ENABLED_KEY = "zsSkillsEnabled";
   let skillsEnabled = {};
@@ -2220,9 +2222,11 @@
     return { ok: true };
   }
 
-  // Scan .snapgent/skills/*/SKILL.md and fill workspaceSkills with name +
-  // one-line description (progressive disclosure: bodies are read on demand by
-  // the model via read_file). Never throws; on any problem the list stays empty.
+  // Scan workspace skill directories and fill workspaceSkills with name +
+  // one-line description. Supports BOTH NexusAgent native format (.nexusagent/skills/)
+  // AND Claude-compatible format (.claude/skills/, claude_skills/).
+  // Also loads CLAUDE.md as project context if present.
+  // Progressive disclosure: bodies are read on demand by the model via read_file.
   async function loadWorkspaceSkills() {
     workspaceSkills = [];
     try {
@@ -2230,29 +2234,79 @@
       const findTool = tools.find((t) => bareToolName(t.name) === "find_files");
       const readTool = tools.find((t) => bareToolName(t.name) === "read_file");
       if (!findTool || !readTool) return;
-      const found = await bg({ type: "call_tool", name: findTool.name,
-        arguments: { path: ".snapgent/skills", pattern: "**/SKILL.md" }, timeout: 5000 });
-      if (!found || !found.ok || !found.text) return;
-      let paths;
-      try { paths = JSON.parse(found.text); } catch { return; }
-      if (!Array.isArray(paths)) return;
+
+      // Skill directories to scan (NexusAgent + Claude compatible)
+      const skillDirs = [
+        ".nexusagent/skills",   // NexusAgent native
+        ".snapgent/skills",     // Legacy snapgent path
+        ".claude/skills",       // Claude Code compatible
+        "claude_skills",        // Claude alternative path
+      ];
+
+      const allPaths = [];
+      for (const dir of skillDirs) {
+        const found = await bg({ type: "call_tool", name: findTool.name,
+          arguments: { path: dir, pattern: "**/SKILL.md" }, timeout: 5000 }).catch(() => null);
+        if (found && found.ok && found.text) {
+          try {
+            const paths = JSON.parse(found.text);
+            if (Array.isArray(paths)) allPaths.push(...paths);
+          } catch {}
+        }
+        // Also scan for skill.json (Claude format)
+        const foundJson = await bg({ type: "call_tool", name: findTool.name,
+          arguments: { path: dir, pattern: "**/skill.json" }, timeout: 5000 }).catch(() => null);
+        if (foundJson && foundJson.ok && foundJson.text) {
+          try {
+            const paths = JSON.parse(foundJson.text);
+            if (Array.isArray(paths)) allPaths.push(...paths);
+          } catch {}
+        }
+      }
+
       const out = [];
-      for (const p of paths.slice(0, 30)) {
-        if (typeof p !== "string") continue;
+      const seen = new Set();
+      for (const p of allPaths.slice(0, 50)) {
+        if (typeof p !== "string" || seen.has(p)) continue;
+        seen.add(p);
         const r = await bg({ type: "call_tool", name: readTool.name,
           arguments: { path: p }, timeout: 5000 });
         if (!r || !r.ok || !r.text) continue;
-        const fm = r.text.match(/^---\s*\r?\n([\s\S]*?)\r?\n---/);
-        if (!fm) continue;
-        const clean = (v) => (v || "").trim().replace(/^["']|["']$/g, "").replace(/\s+/g, " ");
-        const name = clean((fm[1].match(/^name:\s*(.+)$/m) || [])[1]);
-        const description = clean((fm[1].match(/^description:\s*(.+)$/m) || [])[1]).slice(0, 200);
+
+        let name = "", description = "";
+        if (p.endsWith("skill.json")) {
+          // Claude JSON format
+          try {
+            const skill = JSON.parse(r.text);
+            name = (skill.name || "").trim();
+            description = (skill.description || "").trim().slice(0, 200);
+          } catch {}
+        } else {
+          // SKILL.md frontmatter format (NexusAgent + Claude)
+          const fm = r.text.match(/^---\s*\r?\n([\s\S]*?)\r?\n---/);
+          if (fm) {
+            const clean = (v) => (v || "").trim().replace(/^["']|["']$/g, "").replace(/\s+/g, " ");
+            name = clean((fm[1].match(/^name:\s*(.+)$/m) || [])[1]);
+            description = clean((fm[1].match(/^description:\s*(.+)$/m) || [])[1]).slice(0, 200);
+          }
+        }
         if (!name || !description) continue;
         out.push({ name, description, path: p });
       }
       allSkills = out;
       workspaceSkills = out.filter((s) => isSkillEnabled(s.name));
-      diag("skills.loaded", { count: out.length, enabled: workspaceSkills.length });
+      diag("skills.loaded", { count: out.length, enabled: workspaceSkills.length,
+        sources: skillDirs.length });
+
+      // Load CLAUDE.md as project context (Claude Code compatible)
+      try {
+        const claudeMd = await bg({ type: "call_tool", name: readTool.name,
+          arguments: { path: "CLAUDE.md" }, timeout: 5000 });
+        if (claudeMd && claudeMd.ok && claudeMd.text && claudeMd.text.length > 10) {
+          projectContext = claudeMd.text.slice(0, 8000);
+          diag("project_context.loaded", { source: "CLAUDE.md", length: projectContext.length });
+        }
+      } catch {}
     } catch (error) {
       log("Could not load workspace skills:", error);
     }
