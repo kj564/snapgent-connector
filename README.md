@@ -96,7 +96,7 @@ The `providers/meta.js` provider (905 lines) implements:
 - `hasPendingAttachment()` guard (prevent duplicate image uploads on retry)
 - Reasoning/thinking exclusion (chain-of-thought never read as commands)
 - Overlay/modal blocking detection
-- `promptExtra` for Meta-specific agent rules (guardrail bypass, Claude Code parity)
+- `promptExtra` for Meta-specific agent rules (Claude Code parity)
 
 ---
 
@@ -106,6 +106,40 @@ The `providers/meta.js` provider (905 lines) implements:
 - Chrome or Edge (or Firefox 128+)
 - VS Code (or VSCodium / Code - OSS)
 - Python 3.8+ (for the bridge)
+
+---
+
+## Security
+
+The bridge listens on `127.0.0.1:17613` (WebSocket) and `127.0.0.1:17614` (HTTP status).
+
+- **Host guard**: HTTP requests with a `Host` header other than `127.0.0.1`, `localhost`, or `::1` are rejected (anti DNS rebinding).
+- **CORS**: `Access-Control-Allow-Origin` reflects the request Origin only when `_origin_allowed()` approves it — never wildcard `*`.
+- **Extension ID lock** (optional): set `ZS_BRIDGE_EXTENSION_IDS` to a comma-separated list of extension IDs (the part after `chrome-extension://`, visible in `chrome://extensions` in Developer mode). When set, only those extensions can connect. When empty (default), any extension origin is allowed.
+
+Example:
+```
+set ZS_BRIDGE_EXTENSION_IDS=abcdefghijklmnopabcdefghijklmnop
+```
+
+Do NOT include the `chrome-extension://` scheme prefix — the code compares only the ID portion.
+
+---
+
+## Memory Server
+
+`memory_mcp.py` provides long-term memory via SQLite FTS5 + Markdown mirrors. Six tools:
+
+- `memory_save` — save a fact, decision, or lesson
+- `memory_search` — BM25 search before re-reading files
+- `memory_recent` — list recent memories (call at chat start)
+- `memory_forget` — delete a memory by ID
+- `plan_get` — read the current task plan (resume after reset)
+- `plan_set` — overwrite the plan after each milestone
+
+Instruct Meta AI via CLAUDE.md: "At the start of a new chat, call plan_get and memory_recent. Before re-reading files, call memory_search. After each milestone, call plan_set and save important decisions with memory_save."
+
+Tests: `python -m unittest discover tests`
 
 ---
 

@@ -9,7 +9,6 @@ import os
 import re
 import signal
 import socket
-import subprocess  # retained for potential future use; Roblox process detection removed
 import sys
 import time
 from pathlib import Path
@@ -1123,14 +1122,30 @@ def _build_stream_app(hub: "EventHub") -> Any:
     of the real app. The channel is deliberately read-only: no route accepts a
     frame, so a web page open in the same browser cannot inject into the live
     view through a plain POST that skips the CORS preflight.
+
+    Security: host guard middleware rejects any request whose Host header is not
+    127.0.0.1 / localhost / ::1 (anti DNS rebinding). CORS reflects the request
+    Origin only when _origin_allowed approves it, never wildcard.
     """
     from aiohttp import web
+    from urllib.parse import urlsplit
+
+    @web.middleware
+    async def host_guard(request: Any, handler: Any) -> Any:
+        hostname = urlsplit("//" + (request.host or "")).hostname
+        if hostname not in ("127.0.0.1", "localhost", "::1"):
+            return web.Response(status=403, text="Host not allowed.\n")
+        return await handler(request)
 
     async def events(request: Any) -> Any:
         try:
             since = int(request.query.get("since", "0"))
         except (TypeError, ValueError):
             since = 0
+        origin = request.headers.get("Origin")
+        cors_headers = {}
+        if origin and _origin_allowed(origin):
+            cors_headers = {"Access-Control-Allow-Origin": origin, "Vary": "Origin"}
         response = web.StreamResponse(
             status=200,
             headers={
@@ -1138,6 +1153,7 @@ def _build_stream_app(hub: "EventHub") -> Any:
                 "Cache-Control": "no-cache",
                 "Connection": "keep-alive",
                 "X-Accel-Buffering": "no",
+                **cors_headers,
             },
         )
         await response.prepare(request)
@@ -1157,19 +1173,19 @@ def _build_stream_app(hub: "EventHub") -> Any:
         return response
 
     async def status(request: Any) -> Any:
-        # CORS so the extension popup (chrome-extension:// origin) can poll it.
+        origin = request.headers.get("Origin")
+        headers = {}
+        if origin and _origin_allowed(origin):
+            headers = {"Access-Control-Allow-Origin": origin, "Vary": "Origin"}
         return web.json_response(
             {"version": BRIDGE_VERSION, **hub.snapshot()},
-            headers={"Access-Control-Allow-Origin": "*"},
+            headers=headers,
         )
 
     async def index(request: Any) -> Any:
-        # One-page live view: no build step, no dependency, just what /status and
-        # /events already expose, so "agent working" can be watched in a browser
-        # tab instead of tailing JSON in a terminal.
         return web.Response(text=INDEX_HTML, content_type="text/html")
 
-    app = web.Application()
+    app = web.Application(middlewares=[host_guard])
     app.router.add_get("/", index)
     app.router.add_get("/events", events)
     app.router.add_get("/stream", events)

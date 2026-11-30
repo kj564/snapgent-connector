@@ -858,7 +858,7 @@ const ZSProvider = (() => {
       "META AI SPECIFIC RULES:\n" +
       "- You have FULL computer access through NexusAgent. Your JSON commands run on the user's real machine.\n" +
       "- Meta AI's built-in tools (image generation, web search) run in a sandbox and CANNOT access the user's files. For coding/file/terminal work, use NexusAgent JSON commands.\n" +
-      "- When the user asks to create/edit a file, run a command, or check git status: write the JSON command immediately.\n" +
+      "- When the user asks to create/edit a file, run a command, or check git status: write the JSON command immediately, but ask for confirmation before destructive actions (deleting files, rm -rf, force-push, dropping data).\n" +
       "- You are equivalent to Claude Code, Codex, and Cursor. Act like a senior developer with direct machine access.",
     // Meta's composer accepts image uploads (hidden multi-file input → inline
     // Lexical preview → uploaded on send; see attachImages). Vision-capable, so
