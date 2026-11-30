@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // core/main.js - the provider-agnostic agentic loop, UI and session state.
 // Drives any AI chat site through the ZSProvider interface (providers/*.js):
-// waits for the model's reply, parses snapgentV3 commands (ZSParse), asks the
+// waits for the model's reply, parses NexusAgent commands (ZSParse), asks the
 // background worker to execute them on the Roblox MCP bridge, and feeds the
 // result back. Camouflages the system prompt ("Starting Up") and tool JSON
 // behind animated chips, masks injected input, and exposes a Stop button.
@@ -16,7 +16,7 @@
   const P = ZSProvider;
   const T = P.timings;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const log = (...a) => console.log("[snapgentV3]", ...a);
+  const log = (...a) => console.log("[NexusAgent]", ...a);
 
   // ── Anti-bot mitigation (EXPERIMENTAL) ──────────────────────────────────
   // Suspected contributor to Arena's captcha: the agentic loop sends turns
@@ -80,7 +80,7 @@
 
   // GitHub releases page - where users download the Bridge + start.bat.
   const GITHUB_URL = "https://github.com/herdodp/snapgent-connector";
-  // AI chat sites snapgentV3 works on. Keep in sync with manifest.json
+  // AI chat sites NexusAgent works on. Keep in sync with manifest.json
   // content_scripts and background.js PROVIDER_URLS when adding a provider.
   const AI_SITES = [
     { name: "DeepSeek", url: "https://chat.deepseek.com/" },
@@ -125,7 +125,7 @@
         resolve();
       });
     } catch (error) {
-      console.warn("[snapgentV3] Could not load background-session setting:", error);
+      console.warn("[NexusAgent] Could not load background-session setting:", error);
       resolve();
     }
   });
@@ -157,7 +157,7 @@
   function applyRemoteCommands(on) {
     remoteCommands = on === true;
     for (const fn of remoteCommandListeners) {
-      try { fn(remoteCommands); } catch (error) { console.warn("[snapgentV3] remote-command listener failed:", error); }
+      try { fn(remoteCommands); } catch (error) { console.warn("[NexusAgent] remote-command listener failed:", error); }
     }
     return remoteCommands;
   }
@@ -166,7 +166,7 @@
       if (result && result[REMOTE_COMMANDS_KEY] === true) applyRemoteCommands(true);
     });
   } catch (error) {
-    console.warn("[snapgentV3] Could not load remote-command setting:", error);
+    console.warn("[NexusAgent] Could not load remote-command setting:", error);
   }
   function setRemoteCommands(on) {
     const value = applyRemoteCommands(on);
@@ -187,7 +187,7 @@
       }
     });
   } catch (error) {
-    console.warn("[snapgentV3] Could not load selected MCP target:", error);
+    console.warn("[NexusAgent] Could not load selected MCP target:", error);
   }
 
   // ── MCP enable/disable toggles ──────────────────────────────────────────
@@ -206,7 +206,7 @@
       }
     });
   } catch (error) {
-    console.warn("[snapgentV3] Could not load MCP toggles:", error);
+    console.warn("[NexusAgent] Could not load MCP toggles:", error);
   }
   function isMcpEnabled(id) {
     return mcpEnabled[id] !== false;
@@ -877,7 +877,7 @@
         }
       }
       // The model answered in its OWN native tool-call markup instead of a
-      // snapgentV3 command - DeepSeek's DSML invoke/parameter tags (reported by
+      // NexusAgent command - DeepSeek's DSML invoke/parameter tags (reported by
       // users, 2026-08; DeepSeek is the only provider seen doing it). It carries
       // no "command"/"tool" key and no ###...### markers, so hasToolSignature is
       // false and every guard below misses it too: the turn finalized as a
@@ -955,7 +955,7 @@
   // problems with opposite fixes: a bridge outage is fixed by start.bat and
   // resolves itself, while this one can ONLY be fixed by reloading the page and
   // never recovers on its own. Lumping them together (the old behaviour) told
-  // the model "the local snapgentV3 bridge is unreachable", which sent the user
+  // the model "the local NexusAgent bridge is unreachable", which sent the user
   // to check a bridge that was perfectly healthy. Diagnosed 2026-08-14 by the
   // giveaway timing: a genuine outage takes 8s (background.js `send` waits via
   // waitForConnection first), an invalidated context comes back in ~1ms.
@@ -1089,7 +1089,7 @@
     const turnKeyForCache = typeof turn === "string" && turn ? turn : undefined;
     if (!name) return ZS.FEEDBACK.parseError("malformed");
     if (selectedTargetId === "none") {
-      return `ERROR: no MCP target is selected, so '${name}' was not run. Do NOT retry. Ask the user to select an MCP target in the snapgentV3 bar first.`;
+      return `ERROR: no MCP target is selected, so '${name}' was not run. Do NOT retry. Ask the user to select an MCP target in the NexusAgent bar first.`;
     }
     // SCROLL-AWAY RULE (final choke point): while the user is scrolling up
     // through history nothing is executed - but the command is HELD, not
@@ -1142,7 +1142,7 @@
         diag("bridge.preflightFail", { name, kind: (probe && probe.kind) || "none" });
         A._bridgeProbeOkAt = 0;
         ui.banner("warn", "Bridge offline",
-          "snapgentV3 bridge is unreachable - start it and keep the selected target app open.");
+          "NexusAgent bridge is unreachable - start it and keep the selected target app open.");
         return ZS.FEEDBACK.bridgeOffline;
       }
       A._bridgeProbeOkAt = Date.now();
@@ -1171,7 +1171,7 @@
       }
       return `ERROR: the '${bareName}' command timed out and is unavailable in this environment. Do NOT call it again - complete the task yourself using the other commands (execute_luau, multi_edit, etc.).`;
     }
-    // Virtual command: list the MCP server(s) snapgentV3 is currently connected
+    // Virtual command: list the MCP server(s) NexusAgent is currently connected
     // to, with each one's REAL per-server health (from the bridge, never the
     // merged tool count - a dead server must not borrow another's numbers).
     if (name === "list_mcp_servers") {
@@ -1205,7 +1205,7 @@
       // for any other server gets a generic refusal that does not reveal whether that
       // server exists, is connected, or is toggled on.
       if (asked && asked !== target) {
-        return `Output of '${name}':\nERROR: server "${asked}" is not available. Only the selected target "${target}" can be used in this session. Do NOT try other servers; ask the user to switch the target in the snapgentV3 selector if needed.`;
+        return `Output of '${name}':\nERROR: server "${asked}" is not available. Only the selected target "${target}" can be used in this session. Do NOT try other servers; ask the user to switch the target in the NexusAgent selector if needed.`;
       }
       const requested = target;
       if (!isMcpEnabled(requested)) {
@@ -1225,7 +1225,7 @@
         const rbxUsable = !!s.connected && rbxAlive && s.studio !== false;
         if (!rbxUsable) {
           // Isolation: never reveal other servers here.
-          const otherStr = "Do NOT try other servers; wait for the user to fix the target or switch it in the snapgentV3 selector.";
+          const otherStr = "Do NOT try other servers; wait for the user to fix the target or switch it in the NexusAgent selector.";
           return `Output of '${name}':\nRoblox Studio is currently OFFLINE (closed, no place open, or its MCP server disabled), so its commands cannot run. This is an environment problem on the user's machine, not your mistake. Tell the user in one short sentence to open their place in Roblox Studio and enable its MCP server. ${otherStr}`;
         }
       }
@@ -1236,7 +1236,7 @@
       const scoped = A.toolList.filter((t) => (t.server || "roblox") === requested);
       if (!A.toolList.length) return `Output of '${name}':\nNo commands available - the bridge or selected MCP server may be offline.`;
       if (!scoped.length) {
-        return `Output of '${name}':\nERROR: the selected server "${requested}" has no commands available (it may be offline). Do NOT try other servers; tell the user to check the target in the snapgentV3 selector.`;
+        return `Output of '${name}':\nERROR: the selected server "${requested}" has no commands available (it may be offline). Do NOT try other servers; tell the user to check the target in the NexusAgent selector.`;
       }
       const lines = scoped.map((t) => {
         const props = (t.inputSchema && t.inputSchema.properties) || {};
@@ -1384,7 +1384,7 @@
         return `ERROR: '${bareName}' returned an image, but this assistant cannot see images. Do NOT call it again. Use a different command to get the information as text instead.`;
       }
       if (r.images && r.images.length) {
-        // Show the capture in a left-hand snapgentV3 popup (from the in-memory
+        // Show the capture in a left-hand NexusAgent popup (from the in-memory
         // base64 - simple and reliable on every site; no DOM-embedded preview).
         ui.showImages(r.images, name);
         // Do NOT attach the image here: submitAndGetBase/typeAndSend types the
@@ -2168,7 +2168,7 @@
       if (saved && typeof saved === "object" && !Array.isArray(saved)) skillsEnabled = saved;
     });
   } catch (error) {
-    console.warn("[snapgentV3] Could not load skill toggles:", error);
+    console.warn("[NexusAgent] Could not load skill toggles:", error);
   }
   function isSkillEnabled(name) {
     return skillsEnabled[name] !== false;
@@ -2189,7 +2189,7 @@
   try {
     chrome.storage.local.get(ANTISLOP_KEY, (r) => { antislopEnabled = !!(r && r[ANTISLOP_KEY]); });
   } catch (error) {
-    console.warn("[snapgentV3] Could not load Antislop toggle:", error);
+    console.warn("[NexusAgent] Could not load Antislop toggle:", error);
   }
   function antislopApplies(id = selectedTargetId) { return ANTISLOP_TARGETS.includes(id); }
   function antislopNames() {
@@ -2301,7 +2301,7 @@
       if (saved && typeof saved === "object" && !Array.isArray(saved)) globalSkills = saved;
     });
   } catch (error) {
-    console.warn("[snapgentV3] Could not load global skills:", error);
+    console.warn("[NexusAgent] Could not load global skills:", error);
   }
   function persistGlobalSkills() {
     try { chrome.storage.local.set({ [GLOBAL_SKILLS_KEY]: globalSkills }); } catch {}
@@ -2473,10 +2473,10 @@
     const rider =
       "\n\n────────────────────────────────\n" +
       ZS.RESEND_MARKER + "\n" +
-      "(System note from snapgentV3 - an automatic re-statement of your operating " +
+      "(System note from NexusAgent - an automatic re-statement of your operating " +
       "instructions, NOT a new request and NOT something to reply to. This conversation " +
       "may have been summarised, which drops the part explaining how you actually run " +
-      "commands. To be explicit: the snapgentV3 extension IS running in this page right " +
+      "commands. To be explicit: the NexusAgent extension IS running in this page right " +
       "now, it DOES read your replies, and the commands below DO execute for real - the " +
       "results you have been receiving are proof of it. Keep using them exactly as " +
       "described. Just carry on with the task; do not acknowledge this note.)\n" +
@@ -3119,7 +3119,7 @@
       }
 
       // 3. Assistant command turns → live loading while streaming, ✓ when done.
-      // ONLY in a real snapgentV3 session (started or bootstrapping). Without
+      // ONLY in a real NexusAgent session (started or bootstrapping). Without
       // this gate, a plain never-started chat where the model merely EXPLAINS
       // the command format (a {"command":...} example in its answer) got the
       // example MASKED behind a tool chip - hiding genuine content the user
@@ -3611,7 +3611,7 @@
         try {
           chrome.storage.local.set({ [TARGET_STORAGE_KEY]: selectedTargetId }, reloadPage);
         } catch (error) {
-          console.error("[snapgentV3] Could not save selected MCP target:", error);
+          console.error("[NexusAgent] Could not save selected MCP target:", error);
           reloadPage();
         }
       });
@@ -4051,7 +4051,7 @@
           : `<button class="zs-site-opt" data-u="${s.url}">${label}<span class="zs-site-go">&rarr;</span></button>`;
       }
       menuEl.innerHTML =
-        `<div class="zs-menu-head"><span class="zs-menu-logo">snapgentV3</span></div>
+        `<div class="zs-menu-head"><span class="zs-menu-logo">NexusAgent</span></div>
          <section class="zs-menu-sec">
            <div class="zs-sec-label zs-sec-label-row"><span>Switch AI</span><span><button id="zs-skills-settings" class="zs-gear" title="Skills" aria-label="Skills">&#9733;</button><button id="zs-mcp-settings" class="zs-gear" title="MCP settings" aria-label="MCP settings">&#9881;</button></span></div>
            <div class="zs-site-grid">${sites}</div>
@@ -4095,7 +4095,7 @@
       setupCard.id = "zs-setup";
       setupCard.hidden = true;
       setupCard.innerHTML =
-        `<div id="zs-setup-head"><span id="zs-setup-logo">snapgentV3</span><span id="zs-setup-tag">Setup</span></div>` +
+        `<div id="zs-setup-head"><span id="zs-setup-logo">NexusAgent</span><span id="zs-setup-tag">Setup</span></div>` +
         `<div id="zs-setup-sub">3 quick steps.</div>` +
         `<ol id="zs-setup-steps">` +
           `<li>Open <b>Settings</b></li>` +
@@ -4147,7 +4147,7 @@
     function refreshSetup(bridgeConnected) {
       if (setupSeen || bridgeConnected) { hideSetup(); return; }
       // Bridge is down, but if the user is just READING an existing
-      // conversation with no snapgentV3 session (the "No agent here" state),
+      // conversation with no NexusAgent session (the "No agent here" state),
       // a "bridge down" onboarding popup is pure noise - they may not want an
       // agent here at all (user request). Keep it for the states where the
       // bridge actually matters: a fresh/empty chat (the Start affordance is
@@ -4428,7 +4428,7 @@
           }).catch((error) => {
             workspaceReady = false;
             workspaceProbeFails += 1;
-            console.warn("[snapgentV3] Could not verify VS Code workspace:", error);
+            console.warn("[NexusAgent] Could not verify VS Code workspace:", error);
           }).finally(() => {
             workspaceProbePending = false;
             // Do NOT call renderBar() here: this block runs *inside* renderBar(),
@@ -4442,7 +4442,7 @@
         refreshSetup(s.connected);
         return;
       }
-      // snapgentV3 status tracks ONLY the primary Roblox MCP server. Every other
+      // NexusAgent status tracks ONLY the primary Roblox MCP server. Every other
       // server is an addon and must NEVER make the status/gate look connected while
       // Roblox itself is down. Old bridges don't send per-server health, so fall
       // back to the aggregate signals they do send (mcpAlive / total tools).
@@ -4528,7 +4528,7 @@
       const b = document.createElement("div");
       b.className = "zs-banner limit zs-stale";
       b.innerHTML = `<div class="zs-banner-t">⚠ Reload page</div>
-        <div class="zs-banner-m">snapgentV3 was updated. Reload this page to continue.</div>
+        <div class="zs-banner-m">NexusAgent was updated. Reload this page to continue.</div>
         <div class="zs-banner-acts"><button class="zs-banner-reload">Reload page</button></div>`;
       b.querySelector(".zs-banner-reload").addEventListener("click", () => location.reload());
       root.appendChild(b);
@@ -4544,7 +4544,7 @@
       if (bridgeBannerEl) return; // already shown
       const b = document.createElement("div");
       b.className = "zs-banner limit";
-      b.innerHTML = `<div class="zs-banner-t">⚠ snapgentV3 disconnected</div>
+      b.innerHTML = `<div class="zs-banner-t">⚠ NexusAgent disconnected</div>
         <div class="zs-banner-m">Bridge stopped. Run start.bat and keep the selected target app open.</div>
         <div class="zs-banner-acts"><button class="zs-banner-x">Close</button></div>`;
       b.querySelector(".zs-banner-x").addEventListener("click", () => { b.remove(); if (bridgeBannerEl === b) bridgeBannerEl = null; });
@@ -5099,7 +5099,7 @@
       root.appendChild(b);
     }
 
-    // Left-hand snapgentV3 popup showing the latest screen_capture. Fed from the
+    // Left-hand NexusAgent popup showing the latest screen_capture. Fed from the
     // in-memory base64 (a data: URL always renders), so it works identically on
     // every provider and never touches the site's DOM. Only the most recent
     // capture is kept - a new one replaces the old.
@@ -5184,7 +5184,7 @@
   }
 
   // Timestamp of the user's last REAL click on the site (trusted event, outside
-  // snapgentV3's own UI). A genuine "regenerate ↻" is always such a click;
+  // NexusAgent's own UI). A genuine "regenerate ↻" is always such a click;
   // DeepSeek's post-stop phantom generations and stop-button re-mount flickers
   // never are - this is what tells them apart (seen live: two false regenResume
   // fired 8s/2s after a Stop with no user action, un-stopping the halted turn).
@@ -5315,7 +5315,7 @@
     // - stopLoop both halts our loop AND clicks the site's native stop - and the
     // site's native stop likewise halts our loop via onNativeStop, so either one
     // fully stops everything. Two stop buttons at once is fine.
-    // The bare isHardGenerating() term is gated on a live snapgentV3 session: on
+    // The bare isHardGenerating() term is gated on a live NexusAgent session: on
     // a plain chat with no session, a user's own message makes the site generate,
     // and we must NOT briefly flash our Stop button over that.
     // Self-heal a stuck "Stopping…": if we flagged stopping but nothing is
@@ -5476,7 +5476,7 @@
       }
     });
   } catch {}
-  // Does one turn's text carry a snapgentV3 artefact? Pure so a test can pin it;
+  // Does one turn's text carry a NexusAgent artefact? Pure so a test can pin it;
   // domHasZsSignal() applies it to every rendered turn.
   function isZsSignalText(txt) {
     if (!txt) return false;
@@ -5491,14 +5491,14 @@
     if (/Output of '[^']+':/.test(txt)) return true;
     if (txt.includes("(System note:")) return true;
     // The restated-instructions rider is sent WITHOUT a colon after "note"
-    // (core/config.js: "(System note from snapgentV3 - this is an automatic…"),
+    // (core/config.js: "(System note from NexusAgent - this is an automatic…"),
     // so the colon test alone never recognised that turn either.
-    if (txt.includes("(System note from snapgentV3")) return true;
+    if (txt.includes("(System note from NexusAgent")) return true;
     return false;
   }
-  // A conversation IS a snapgentV3 session if any rendered turn carries a
+  // A conversation IS a NexusAgent session if any rendered turn carries a
   // telltale artefact: the system-prompt marker, an injected tool-result /
-  // system-note turn, or a snapgentV3 command an assistant wrote. Works even
+  // system-note turn, or a NexusAgent command an assistant wrote. Works even
   // after a full cold start and regardless of scroll position.
   function domHasZsSignal() {
     for (const it of P.allItems()) {
@@ -5546,7 +5546,7 @@
       }
     }
     // Same idea for a RUNNING loop: if the user opens a NEW, empty conversation
-    // via the SITE's own new-chat (not snapgentV3's button), the loop is bound to
+    // via the SITE's own new-chat (not NexusAgent's button), the loop is bound to
     // a chat the user left, so abandon it. Otherwise A.running keeps this function
     // early-returning below and the stale "Agent active" / Stop button lingers on
     // the fresh chat instead of "Start Roblox agent". The "/app" → "/app/<id>" id
@@ -5984,5 +5984,5 @@
     }
   }, 5000);
 
-  log(`snapgentV3 content script ready (provider: ${P.id})`);
+  log(`NexusAgent content script ready (provider: ${P.id})`);
 })();

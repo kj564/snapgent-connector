@@ -24,10 +24,10 @@ const PORT = 17613;
 const URLS = [`ws://127.0.0.1:${PORT}`, `ws://localhost:${PORT}`];
 let currentUrlIndex = 0;
 
-// Chat sites where a snapgentV3 provider content script runs. Status pushes go
+// Chat sites where a NexusAgent provider content script runs. Status pushes go
 // to every tab matching these. Add the new provider's URL pattern here (and in
 // manifest.json content_scripts + host_permissions) when integrating another AI.
-const PROVIDER_URLS = ["https://chat.deepseek.com/*", "https://chatgpt.com/*", "https://chat.openai.com/*", "https://claude.ai/*", "https://gemini.google.com/*", "https://www.kimi.ai/*", "https://kimi.ai/*", "https://chat.z.ai/*", "https://chat.qwen.ai/*", "https://coder.qwen.ai/*", "https://arena.ai/*", "https://www.meta.ai/*", "https://meta.ai/*", "https://ptero.pro/*", "https://grok.com/*", "https://chat.mistral.ai/*"];
+const PROVIDER_URLS = ["https://chat.deepseek.com/*", "https://chatgpt.com/*", "https://chat.openai.com/*", "https://claude.ai/*", "https://gemini.google.com/*", "https://www.kimi.ai/*", "https://kimi.ai/*", "https://chat.z.ai/*", "https://chat.qwen.ai/*", "https://coder.qwen.ai/*", "https://arena.ai/*", "https://www.meta.ai/*", "https://meta.ai/*", "https://ptero.pro/*", "https://grok.com/*", "https://chat.mistral.ai/*", "https://hyperframe.ai/*", "https://www.hyperframe.ai/*", "https://app.hyperframe.ai/*", "https://chat.hyperframe.ai/*"];
 
 const RECONNECT_MIN = 1000;
 const RECONNECT_MAX = 5000;

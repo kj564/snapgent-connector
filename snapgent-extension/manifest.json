@@ -1,11 +1,11 @@
 {
   "manifest_version": 3,
-  "name": "snapgentV3",
-  "version": "3.9.14",
-  "description": "Turn ChatGPT, Claude, DeepSeek, Gemini, Grok, Kimi, GLM, Qwen, Qwen Coder, Arena, Meta AI, Ptero or Mistral into a VS Code agent through a local bridge.",
+  "name": "NexusAgent",
+  "version": "4.0.0",
+  "description": "Turn Meta AI, ChatGPT, Claude, DeepSeek, Gemini, Grok, Kimi, GLM, Qwen, Arena, Ptero, Mistral or Hyperframe into a fully autonomous VS Code agent with file, terminal, and git access.",
   "browser_specific_settings": {
     "gecko": {
-      "id": "snapgent@connector.local",
+      "id": "nexusagent@connector.local",
       "strict_min_version": "128.0"
     }
   },
@@ -28,6 +28,10 @@
     "https://ptero.pro/*",
     "https://grok.com/*",
     "https://chat.mistral.ai/*",
+    "https://hyperframe.ai/*",
+    "https://www.hyperframe.ai/*",
+    "https://app.hyperframe.ai/*",
+    "https://chat.hyperframe.ai/*",
     "http://127.0.0.1/*",
     "http://localhost/*"
   ],
@@ -140,6 +144,12 @@
     {
       "matches": ["https://coder.qwen.ai/*"],
       "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "providers/qwen-coder.js", "core/main.js"],
+      "css": ["overlay.css"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://hyperframe.ai/*", "https://www.hyperframe.ai/*", "https://app.hyperframe.ai/*", "https://chat.hyperframe.ai/*"],
+      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "providers/hyperframe.js", "core/main.js"],
       "css": ["overlay.css"],
       "run_at": "document_idle"
     }

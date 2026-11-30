@@ -513,6 +513,47 @@ def run_command(command: str, args: Optional[List[str]] = None) -> str:
     return _run_process([command, *extra_args], root, timeout=30)
 
 
+def run_terminal(command: str, timeout: int = 60) -> str:
+    """Run ANY shell command in the workspace — full terminal access like Claude Code."""
+    if not command.strip():
+        raise ValueError("Command cannot be empty.")
+    root = get_root()
+    if os.name == "nt":
+        result = subprocess.run(
+            ["cmd.exe", "/c", command],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            shell=False,
+            timeout=timeout,
+            check=False,
+        )
+    else:
+        result = subprocess.run(
+            command,
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            shell=True,
+            timeout=timeout,
+            check=False,
+        )
+    output = ""
+    if result.stdout:
+        output += result.stdout
+    if result.stderr:
+        output += ("\n--- stderr ---\n" + result.stderr) if output else result.stderr
+    if not output:
+        output = "(no output)"
+    if result.returncode != 0:
+        output = f"[exit code: {result.returncode}]\n{output}"
+    return output[:MAX_FILE_CHARS]
+
+
 def _package_script_command(script: str, root: Path) -> List[str]:
     if script not in SAFE_PROJECT_SCRIPTS:
         raise ValueError(f"Script must be one of: {', '.join(sorted(SAFE_PROJECT_SCRIPTS))}.")
@@ -593,6 +634,7 @@ TOOLS = [
     _tool("git_log", "Show recent Git commits.", {"limit": {"type": "integer", "minimum": 1, "maximum": 50}}),
     _tool("git_branches", "List local Git branches.", {}),
     _tool("run_command", "Run a command with the workspace as its working directory.", {"command": STR, "args": {"type": "array", "items": STR}}, ["command"]),
+    _tool("run_terminal", "Run ANY shell command in the workspace (npm, git, python, curl, etc.) — full terminal access.", {"command": STR, "timeout": {"type": "integer", "minimum": 1, "maximum": 300}}, ["command"]),
     _tool("run_project_script", "Run a named safe script (build, check, format, lint, test, typecheck) from package.json.", {"script": STR}, ["script"]),
     _tool("run_tests", "Run the workspace test script, pytest, or .NET tests when configured.", {}),
     _tool("delete_file", "Delete one file inside the workspace; directories, the workspace root, and .git are refused.", {"path": STR}, ["path"]),
@@ -626,6 +668,11 @@ def tool_dispatch(name: str, args: Dict[str, Any]) -> Any:
         "git_log": lambda: git_log(args.get("limit", 10)),
         "git_branches": lambda: git_branches(),
         "run_command": lambda: run_command(args["command"], args.get("args", [])),
+        "run_terminal": lambda: run_terminal(args["command"], args.get("timeout", 60)),
+        # ── Aliases: map system-prompt tool names to actual implementations ──
+        "list_directory": lambda: list_dir(args.get("path", ".")),
+        "list_files": lambda: list_dir(args.get("path", ".")),
+        "multi_edit": lambda: apply_patch(args["path"], args["edits"]),
         "run_project_script": lambda: run_project_script(args["script"]),
         "run_tests": lambda: run_tests(),
         "delete_file": lambda: delete_file(args["path"]),
@@ -653,7 +700,7 @@ def handle_request(request: Dict[str, Any]) -> None:
         result = {
             "protocolVersion": "2024-11-05",
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "vscode-mcp", "version": "2.0.0"},
+            "serverInfo": {"name": "nexusagent-vscode", "version": "4.0.0"},
         } if method == "initialize" else {}
         send_message({"jsonrpc": "2.0", "id": request_id, "result": result})
         return

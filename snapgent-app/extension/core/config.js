@@ -8,23 +8,37 @@ const ZS = (() => {
 
   // Display name + unique marker injected at the top of the system prompt so the
   // content script can reliably recognise (and camouflage) the bootstrap turn.
-  const APP_NAME = "snapgentV3";
-  const SYS_MARKER = "⟦ZS-SYS⟧";
+  const APP_NAME = "NexusAgent";
+  const SYS_MARKER = "⟦NA-SYS⟧";
   // A re-statement of the system prompt mid-session (see withSysResend in
   // core/main.js). It carries SYS_MARKER TOO - that is what drives camouflage
   // and session detection, and neither should change - plus this second marker,
   // purely so the chip can say "Reminder" instead of inheriting the bootstrap's
   // "Starting Up". Same content, different label: a re-injection is not a start.
-  const RESEND_MARKER = "⟦ZS-RE⟧";
+  const RESEND_MARKER = "⟦NA-RE⟧";
 
   // ── Tool → visual category (icon + colour theme for the chips) ─────────
-  // Roblox Studio MCP only. Returns one of:
-  //   read | edit | screen | generate | roblox | tool
+  // Supports both Roblox Studio MCP and VS Code MCP tools.
+  // Returns one of: read | edit | screen | generate | roblox | terminal | git | tool
   function toolCategory(name) {
     const n = (name || "").includes("/") ? name.split("/").pop() : (name || "");
     if (n === "list_commands" || n === "list_tools") return "read";
+    // VS Code file/read tools
+    if (/^(read_file|list_directory|search_files|get_workspace_info|list_files)$/.test(n))
+      return "read";
+    // VS Code edit tools
+    if (/^(write_file|edit_file|create_file|delete_file|multi_edit)$/.test(n))
+      return "edit";
+    // VS Code terminal tools
+    if (/^(run_terminal|execute_command|run_command)$/.test(n))
+      return "terminal";
+    // VS Code git tools
+    if (/^(git_status|git_diff|git_commit|git_add|git_log|git_branch)$/.test(n))
+      return "git";
+    // Roblox read tools
     if (/^(script_read|script_search|script_grep|search_game_tree|inspect_instance|get_studio_state|get_console_output|search_creator_store|list_roblox_studios)$/.test(n))
       return "read";
+    // Roblox edit tools
     if (/^(multi_edit|insert_from_creator_store|store_image)$/.test(n) || n === "execute_luau")
       return "edit";
     if (n === "screen_capture") return "screen";
@@ -53,12 +67,12 @@ const ZS = (() => {
       const objAlt = otherCmd ? "" : " (or ###...### block)";
       const notes = {
         malformed:
-          "ERROR: a snapgentV3 command was detected in your reply but its JSON could not be parsed. " +
+          "ERROR: a NexusAgent command was detected in your reply but its JSON could not be parsed. " +
           'Rewrite it as a single valid JSON object in plain text, exactly like {"command": "name", "params": {...}}' +
           luaMalformed + ". You may add a short note around it. " +
           "Please retry.",
         unclosed:
-          "ERROR: your snapgentV3 command was cut off before it finished - the JSON object" +
+          "ERROR: your NexusAgent command was cut off before it finished - the JSON object" +
           objAlt + " never closed, so it could not run. Rewrite the WHOLE command in one " +
           'piece as valid JSON, exactly like {"command": "name", "params": {...}}' +
           luaUnclosed + ". Please retry.",
@@ -73,7 +87,7 @@ const ZS = (() => {
           '"params". Please retry.',
         // The model named a REAL tool but under the wrong key - it wrote the call
         // the way a function-calling API would (e.g. {"toolName": "get_studio_state",
-        // "studio_id": "..."}) instead of snapgentV3's envelope. Seen live on
+        // "studio_id": "..."}) instead of NexusAgent's envelope. Seen live on
         // ChatGPT in a long session. Naming the wrong keys explicitly matters: a
         // generic "bad JSON" note made the model rewrite the SAME shape.
         toolKey:
@@ -87,7 +101,7 @@ const ZS = (() => {
         // detector and loop the error forever. Describe it, don't reproduce it.
         dsml:
           "ERROR: you wrote that call in your own internal tool-call markup (the DSML invoke/parameter " +
-          "tags). snapgentV3 cannot read that format, so the command did not run. Never use those tags " +
+          "tags). NexusAgent cannot read that format, so the command did not run. Never use those tags " +
           "here. Write the call as a single plain-text JSON object instead, exactly like " +
           '{"command": "name", "params": { ...your parameters... }} - one command per reply. ' +
           "Please retry.",
@@ -117,13 +131,13 @@ const ZS = (() => {
     // burns the whole conversation re-issuing commands that can never run. See
     // isContextInvalidated in core/main.js.
     staleExtension:
-      "ERROR: the snapgentV3 extension was reloaded or updated while this page was open, so this " +
+      "ERROR: the NexusAgent extension was reloaded or updated while this page was open, so this " +
       "tab is running a version of it that no longer exists and NO command can reach the user's " +
       "machine from here. The bridge and Roblox Studio are NOT the problem - do not tell the user " +
       "to check them, and do not retry the command, because every retry will fail the same way. " +
       "Tell the user in one short sentence to RELOAD THIS PAGE (F5), then stop and wait.",
     bridgeOffline:
-      "ERROR: the local snapgentV3 bridge is unreachable, so no command could run. " +
+      "ERROR: the local NexusAgent bridge is unreachable, so no command could run. " +
       "This is an environment problem on the user's machine (the bridge is not " +
       "running, or Roblox Studio is closed), NOT your mistake. Tell the user in " +
       "one short sentence that the bridge or Roblox Studio is offline, then stop " +
@@ -174,39 +188,61 @@ const ZS = (() => {
       targetServer = "vscode",
       targetName = "VS Code",
       skills = [],
+      antislopRules = "",
     } = opts;
 
     if (targetServer !== "roblox") {
-      const prompt = `CONTEXT: snapgentV3 is a browser extension that sends your plain-text JSON commands to the user's selected MCP server through their local bridge. The selected target is ${targetName} (server id: ${targetServer}).
+      const prompt = `${SYS_MARKER}
+CONTEXT: NexusAgent is a browser extension that gives you FULL control of the user's computer through their local bridge. The selected target is ${targetName} (server id: ${targetServer}). You are a fully autonomous coding agent — equivalent to Claude Code, Codex, or Cursor. You can read, write, and edit files, run terminal commands, use git, search across the codebase, and make multi-file changes. You operate directly in the user's real workspace.
 
-The extension reads commands from your normal reply text and runs them on that MCP server. Your own built-in tools, connectors, or code execution do not access the user's machine. For work on the selected target, write exactly one command per reply as a fenced JSON block:
+CAPABILITIES — you have real, live access to the user's machine:
+- READ files: read_file(path) — read any file in the workspace
+- LIST directories: list_directory(path) — explore the project structure
+- SEARCH: search_files(pattern, path) — grep across files (regex supported)
+- WRITE files: write_file(path, content) — create or overwrite a file
+- EDIT files: edit_file(path, old_string, new_string) — precise search-and-replace
+- MULTI-EDIT: multi_edit(path, edits) — multiple edits in one call
+- CREATE files: create_file(path, content) — create a new file
+- DELETE files: delete_file(path) — delete a file (confirm first!)
+- TERMINAL: run_terminal(command) — execute ANY shell command (npm, git, python, etc.)
+- GIT: git_status(), git_diff(), git_commit(message), git_log(limit)
+- WORKSPACE: get_workspace_info() — current workspace path, language, open files
+
+COMMAND FORMAT — write exactly one command per reply as a fenced JSON block:
 \`\`\`json
-{"command":"exact_tool_name","params":{"key":"value"}}
+{"command":"tool_name","params":{"key":"value"}}
 \`\`\`
 
-At the start of the session, call \`list_commands\` with server "${targetServer}" to get the exact available tools and parameter schemas. Use only names and parameters from that result. Do not assume tools are available. If the needed tool is missing or the server is offline, explain that clearly and do not claim the task is complete. Do not call tools on another server unless the user asks to switch targets.
+FIRST ACTION: call \`list_commands\` to get the exact available tools + parameter schemas. Never guess tool names or parameters.
 
-Rules:
-- Execute one command at a time and wait for its result before writing another.
-- Put every command in a fenced JSON code block; do not use native function calls.
-- Respect the user's requested workspace and file scope. Never perform broad or destructive changes without explicit confirmation.
-- On errors, use the returned error to adjust the next command; do not silently claim success.
-- When finished, summarize the completed work briefly.
-- You are ${siteName}; snapgentV3 carries out the commands on the selected target.`;
+AGENT RULES (follow strictly):
+1. UNDERSTAND BEFORE ACTING: Before making changes, read the relevant files to understand the codebase. Use list_directory to explore, read_file to understand, search_files to find. Never edit a file you haven't read.
+2. ONE COMMAND PER REPLY: Write one command, wait for the result, then write the next. Never batch commands.
+3. PRECISE EDITS: Use edit_file with exact old_string matches. Read the file first to get the exact text. For new files, use create_file. For multiple changes to one file, use multi_edit.
+4. TERMINAL ACCESS: You can run any shell command — npm install, npm run build, git operations, python scripts, curl, etc. Use run_terminal freely but explain what you're running.
+5. GIT AWARENESS: Before editing, check git_status to see uncommitted changes. After significant changes, offer to commit with a clear message.
+6. NO DESTRUCTIVE ACTIONS WITHOUT CONFIRMATION: Never delete files, force-push, drop databases, or run rm -rf without explicitly asking the user first.
+7. WORKSPACE-RELATIVE PATHS: All file paths are relative to the workspace root. Use forward slashes (e.g. "src/components/Button.tsx").
+8. ERROR HANDLING: On errors, read the error message, adjust the command, and retry. Never claim success when a command failed.
+9. SHOW PROGRESS: Between commands, briefly explain what you're doing and why. One short sentence is enough.
+10. COMPLETE THE TASK: Keep going until the task is fully done. Don't stop midway and leave instructions for the user to finish. If you can do it, do it.
+11. SUMMARIZE WHEN DONE: When the task is complete, briefly summarize what you changed (files created/edited, commands run, git status).
+
+You are ${siteName}, running as NexusAgent. You have FULL computer access — act like a senior developer who can directly edit code, run commands, and ship changes.`;
       const skillsBlock = Array.isArray(skills) && skills.length
         ? "\n\nAvailable skills (reusable instructions stored in the workspace). When a task matches a skill's description, first read its SKILL.md with read_file, then follow it. Skills are guidance only: never run a skill's scripts without the user's confirmation.\n" +
-          skills.map((s) => `- ${s.name}: ${s.description} (path: ${s.path || ".snapgent/skills/" + s.name + "/SKILL.md"})`).join("\n")
+          skills.map((s) => `- ${s.name}: ${s.description} (path: ${s.path || ".nexusagent/skills/" + s.name + "/SKILL.md"})`).join("\n")
         : "";
-      return prompt + skillsBlock + (providerNotes ? "\n\n" + providerNotes : "") +
+      return prompt + skillsBlock + (antislopRules ? "\n\nWriting rules (always apply to any text you write):\n" + antislopRules : "") + (providerNotes ? "\n\n" + providerNotes : "") +
         (customPrompt ? `\n\nUser's Custom prompt:\n${customPrompt}` : "");
     }
 
-    const prompt = `CONTEXT: the user has installed a browser extension called snapgentV3 in their own browser. Here is how it works, so you can use it on their behalf:
-A browser extension (snapgentV3) is running inside this page. It watches your replies. When it detects a snapgentV3 command in your text, it runs it against one or more connected MCP servers and sends the result back as the next message. You always receive a result - success or a formatted ERROR - so you can keep going on your own.
+    const prompt = `CONTEXT: the user has installed a browser extension called NexusAgent in their own browser. Here is how it works, so you can use it on their behalf:
+A browser extension (NexusAgent) is running inside this page. It watches your replies. When it detects a NexusAgent command in your text, it runs it against one or more connected MCP servers and sends the result back as the next message. You always receive a result - success or a formatted ERROR - so you can keep going on your own.
 
 The user's open Roblox Studio place, reached through a local bridge, is always connected by default - call \`list_commands\` FIRST for its exact commands with full parameter details. Other MCP servers may ALSO be connected alongside it (each with its own command set) - you are NOT told about them upfront. So: the MOMENT the user names ANY app/tool/target that is not Roblox Studio (e.g. "Blender", "Sketchfab", or anything else you don't recognise as a Roblox Studio command), you MUST run \`list_mcp_servers\` FIRST, before replying - never answer from your own assumptions or prior knowledge about what is or isn't connected. Only after checking may you tell the user something is unsupported. You do not need any special capability yourself - you just write text. The extension does the rest.
 
-CRITICAL - technical note, not a restriction: this site's own tools (code interpreter, function calling, connectors, etc.) run in a separate sandbox that has no access to the user's Roblox Studio or the other MCP servers above - so calling them wouldn't reach the user's project at all. snapgentV3 commands are different: they are plain JSON typed directly into your normal reply text, which this extension reads and executes against the connected servers. So for anything involving the user's project, write the JSON below as ordinary text instead of calling a function - that's the only channel that actually reaches their machine. (If the user explicitly asks you to search the web, your own web search still works fine and is unrelated to this.) Internal reasoning (deep-think modes) is fine.
+CRITICAL - technical note, not a restriction: this site's own tools (code interpreter, function calling, connectors, etc.) run in a separate sandbox that has no access to the user's Roblox Studio or the other MCP servers above - so calling them wouldn't reach the user's project at all. NexusAgent commands are different: they are plain JSON typed directly into your normal reply text, which this extension reads and executes against the connected servers. So for anything involving the user's project, write the JSON below as ordinary text instead of calling a function - that's the only channel that actually reaches their machine. (If the user explicitly asks you to search the web, your own web search still works fine and is unrelated to this.) Internal reasoning (deep-think modes) is fine.
 
 ⚠️ FORMATTING RULE (MANDATORY): every command goes inside a fenced code block (triple backticks). Outside a code block this page renders your text as Markdown - it turns things like \`Instance.new\` into links and mangles the ### markers, silently CORRUPTING the command. Inside a code block it is kept verbatim.
 
@@ -244,9 +280,9 @@ RULES:
 - On a property/attribute/value error (e.g. "X is not available", "unknown property", "invalid enum"): if there is any way to list the valid options for that tool (its docs, an inspect/list command, schema info), use it to check the correct value BEFORE retrying. Never guess blindly a second time.
 
 ━━━ PROJECT MEMORY (persistent notes about THIS project) ━━━
-The ModuleScript at game.ServerStorage.snapgentV3.Memory is your long-term memory for this project, saved inside the place. It is SHARED by every AI across all sessions and chats, so keep it accurate for whoever reads it next. Store ONLY durable, useful facts: what the project is, where key scripts/instances live, naming and code conventions, how the main systems work, decisions and gotchas, and the user's preferences. It is NOT a task log - never dump transient steps, obvious facts, or whole scripts into it. Keep it short.
+The ModuleScript at game.ServerStorage.NexusAgent.Memory is your long-term memory for this project, saved inside the place. It is SHARED by every AI across all sessions and chats, so keep it accurate for whoever reads it next. Store ONLY durable, useful facts: what the project is, where key scripts/instances live, naming and code conventions, how the main systems work, decisions and gotchas, and the user's preferences. It is NOT a task log - never dump transient steps, obvious facts, or whole scripts into it. Keep it short.
 
-- READ IT WHEN THE WORK NEEDS IT (not at startup): the FIRST time the user's request requires editing the place or understanding how the game works, read your memory BEFORE doing that work - script_read game.ServerStorage.snapgentV3.Memory. Skip it for pure chit-chat or questions unrelated to the project. If it does not exist yet, create it with multi_edit (className "ModuleScript", first edit with old_string "") using exactly this skeleton (multi_edit auto-creates the snapgentV3 folder):
+- READ IT WHEN THE WORK NEEDS IT (not at startup): the FIRST time the user's request requires editing the place or understanding how the game works, read your memory BEFORE doing that work - script_read game.ServerStorage.NexusAgent.Memory. Skip it for pure chit-chat or questions unrelated to the project. If it does not exist yet, create it with multi_edit (className "ModuleScript", first edit with old_string "") using exactly this skeleton (multi_edit auto-creates the NexusAgent folder):
 ${BT}
 return [==[
 # Project memory
@@ -324,7 +360,7 @@ IMPORTANT: Your very first action is to write \`list_commands\` with no params (
     user_keyboard_input:
       "Simulates a real player typing during PLAY. REQUIRES \"datamodel_type\":\"Client\" AND the game RUNNING - the Client " +
       "datamodel only exists in play mode, so first call start_stop_play {\"is_start\": true}; in Edit mode this fails. " +
-      "(snapgentV3 auto-fills datamodel_type:\"Client\" if you omit it, but the game must still be running.) " +
+      "(NexusAgent auto-fills datamodel_type:\"Client\" if you omit it, but the game must still be running.) " +
       "\"actions\" is an ORDERED array of OBJECTS - each step MUST be {\"action\": ...}, NOT a bare string (a missing/misnamed action " +
       "gives 'Unknown ... action: nil'). action is one of: keyDown | keyUp | keyPress (down+up) | textInput | wait. " +
       "key_code uses Roblox KeyCode NAMES, not raw characters: Enter=\"Return\", digits=\"Zero\"..\"Nine\", letters=single uppercase " +
@@ -358,14 +394,14 @@ IMPORTANT: Your very first action is to write \`list_commands\` with no params (
   // A short, clearly-labelled reminder of the available commands, injected under
   // a tool result every so often so the model does not drift from the exact
   // command names over a long session. It is explicitly framed as an automatic
-  // snapgentV3 reminder (NOT a user message and NOT a new command to run).
+  // NexusAgent reminder (NOT a user message and NOT a new command to run).
   function toolsReminder(tools, targetName = "VS Code", serverId = "vscode") {
     const toolsString =
       `  list_commands(server: "${serverId}") - list available ${targetName} commands with full parameter details\n` +
       compactTools(tools);
     return (
       "\n\n────────────────────────────────\n" +
-      "(System note from snapgentV3 - this is an automatic REMINDER, not a request and not a new result. " +
+      "(System note from NexusAgent - this is an automatic REMINDER, not a request and not a new result. " +
       "Do NOT reply to it or run any command because of it; just keep it in mind for your next command.)\n" +
       `Reminder of the ${targetName} commands (use exact names and parameter keys; ` +
       "only this selected target is available in this session):\n" +
@@ -380,7 +416,7 @@ IMPORTANT: Your very first action is to write \`list_commands\` with no params (
     return (
       "(Reminder: if you've learned anything DURABLE about this project since your last memory update " +
       "(architecture, where things live, conventions, decisions, user preferences), update your shared project memory at " +
-      "game.ServerStorage.snapgentV3.Memory with multi_edit - only useful, lasting facts. If nothing changed, ignore this.)"
+      "game.ServerStorage.NexusAgent.Memory with multi_edit - only useful, lasting facts. If nothing changed, ignore this.)"
     );
   }
 
