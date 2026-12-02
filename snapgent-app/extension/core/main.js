@@ -2265,20 +2265,37 @@
       const readTool = tools.find((t) => bareToolName(t.name) === "read_file");
       if (!findTool || !readTool) return;
 
-      // Skill directories to scan (NexusAgent + Claude compatible)
+      // Use list_dir to check which directories exist BEFORE calling find_files.
+      // This avoids ERROR responses from find_files for missing dirs, which
+      // were visible in bridge logs and could confuse the agent loop timing.
       const skillDirs = [
-        ".nexusagent/skills",   // NexusAgent native
-        ".snapgent/skills",     // Legacy snapgent path
-        ".claude/skills",       // Claude Code compatible
-        "claude_skills",        // Claude alternative path
+        ".nexusagent/skills",
+        ".snapgent/skills",
+        ".claude/skills",
+        "claude_skills",
       ];
+
+      // Check which skill dirs actually exist (one list_dir call on ".")
+      const rootListing = await bg({ type: "call_tool", name: "list_dir",
+        arguments: { path: "." }, timeout: 5000 }).catch(() => null);
+      const existingDirs = new Set();
+      if (rootListing && rootListing.ok && rootListing.text) {
+        try {
+          const entries = JSON.parse(rootListing.text);
+          if (Array.isArray(entries)) {
+            for (const e of entries) {
+              if (e && e.type === "directory") existingDirs.add(e.name);
+            }
+          }
+        } catch {}
+      }
 
       const allPaths = [];
       for (const dir of skillDirs) {
-        // find_files returns ERROR for missing dirs — catch silently so
-        // Meta AI never sees "Path not found" errors from the skill scan
-        // (those errors make Meta AI think the bridge is broken and it
-        // refuses to continue writing JSON commands).
+        // Skip dirs that don't exist at workspace root (avoids find_files errors)
+        const topDir = dir.split("/")[0];
+        if (!existingDirs.has(topDir)) continue;
+
         const found = await bg({ type: "call_tool", name: findTool.name,
           arguments: { path: dir, pattern: "**/SKILL.md" }, timeout: 5000 }).catch(() => null);
         if (found && found.ok && found.text) {
@@ -2287,7 +2304,6 @@
             if (Array.isArray(paths)) allPaths.push(...paths);
           } catch {}
         }
-        // Also scan for skill.json (Claude format)
         const foundJson = await bg({ type: "call_tool", name: findTool.name,
           arguments: { path: dir, pattern: "**/skill.json" }, timeout: 5000 }).catch(() => null);
         if (foundJson && foundJson.ok && foundJson.text) {
