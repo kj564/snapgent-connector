@@ -853,22 +853,11 @@ const ZSProvider = (() => {
   return {
     id: "meta",
     displayName: "Meta AI",
-    // Meta-specific rules for VS Code agent mode.
-    promptExtra:
-      "META AI SPECIFIC RULES:\n" +
-      "- You have FULL computer access through NexusAgent. Your JSON commands run on the user's real machine.\n" +
-      "- Meta AI's built-in tools (image generation, web search) run in a sandbox and CANNOT access the user's files. For coding/file/terminal work, use NexusAgent JSON commands.\n" +
-      "- When the user asks to create/edit a file, run a command, or check git status: write the JSON command immediately, but ask for confirmation before destructive actions (deleting files, rm -rf, force-push, dropping data).\n" +
-      "- You are equivalent to Claude Code, Codex, and Cursor. Act like a senior developer with direct machine access.",
     // Meta's composer accepts image uploads (hidden multi-file input → inline
     // Lexical preview → uploaded on send; see attachImages). Vision-capable, so
     // screen_capture is exposed (main.js BLOCKED_TOOLS gate). The send-with-image
     // path is wired from the live DOM contract but not yet exercised end-to-end.
     supportsVision: true,
-    // Meta AI aggressively summarises its context mid-conversation and
-    // "forgets" it can write JSON commands. Re-inject the system prompt
-    // every 6 results to keep it on track (rides on a tool result, free).
-    resendSystemEvery: 6,
     timings,
     // React reconciles a turn's content subtree on every update, wiping a chip
     // placed inside it. Anchor chips at the turn-element level instead.
