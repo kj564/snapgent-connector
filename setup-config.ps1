@@ -6,17 +6,23 @@ $ErrorActionPreference = "Stop"
 
 function Resolve-Launcher {
     param([string]$Name)
+    # 1. Prefer .exe (works without Python, original behavior)
     $exe = Join-Path $PSScriptRoot "$Name.exe"
     if (Test-Path -LiteralPath $exe -PathType Leaf) {
         return [pscustomobject]@{ Command = $exe; Args = @() }
     }
+    # 2. Fall back to .py via Python (security-patched versions)
     $script = Join-Path $PSScriptRoot "$Name.py"
     if (-not (Test-Path -LiteralPath $script -PathType Leaf)) { return $null }
+    # Find Python: py launcher, then python (excluding Windows Store stub)
+    $py = Get-Command py -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($py) { return [pscustomobject]@{ Command = $py.Source; Args = @("-3", $script) } }
     $python = Get-Command python.exe -ErrorAction SilentlyContinue |
         Where-Object { $_.Source -notlike "*\WindowsApps\*" } | Select-Object -First 1
     if ($python) { return [pscustomobject]@{ Command = $python.Source; Args = @($script) } }
-    $py = Get-Command py.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($py) { return [pscustomobject]@{ Command = $py.Source; Args = @("-3", $script) } }
+    $python3 = Get-Command python3.exe -ErrorAction SilentlyContinue |
+        Where-Object { $_.Source -notlike "*\WindowsApps\*" } | Select-Object -First 1
+    if ($python3) { return [pscustomobject]@{ Command = $python3.Source; Args = @($script) } }
     return $null
 }
 
@@ -58,7 +64,7 @@ foreach ($target in $targets) {
 
     if (-not $launcher) {
         if ($target.Required) {
-            throw "$($target.Name).exe or $($target.Name).py was not found next to this script, and no Python 3 was detected. Install Python 3.8+ or extract the full release, then run start.bat again."
+            throw "$($target.Name).exe or $($target.Name).py was not found next to this script, and no Python 3 was detected. Install Python 3.8+ or re-download the release with .exe files."
         }
         Write-Host "$($target.Id) MCP skipped ($($target.Name) not found)."
         continue
