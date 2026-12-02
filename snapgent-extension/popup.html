@@ -17,11 +17,9 @@
       --bad: #ff6b6b;
       --radius: 10px;
     }
-
     * { box-sizing: border-box; }
-
     body {
-      width: min(340px, 100vw);
+      width: min(380px, 100vw);
       max-width: 100vw;
       margin: 0;
       font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
@@ -29,146 +27,63 @@
       color: var(--text);
       -webkit-font-smoothing: antialiased;
     }
-
-    .wrap {
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-      padding: clamp(12px, 4vw, 16px);
-    }
-
-    /* Header */
-    header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-    h1 {
-      display: flex;
-      align-items: baseline;
-      gap: 8px;
-      margin: 0;
-      font-size: 15px;
-      font-weight: 700;
-      letter-spacing: 0.2px;
-    }
-    .ver {
-      font-size: 10px;
-      font-weight: 500;
-      color: var(--muted);
-    }
-    .badge {
-      font-size: 10px;
-      font-weight: 600;
-      padding: 3px 8px;
-      border-radius: 999px;
-      color: var(--accent);
-      background: rgba(124, 140, 255, 0.12);
-      border: 1px solid rgba(124, 140, 255, 0.3);
-    }
-
-    /* Card */
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 12px;
-    }
-
-    .status {
-      display: flex;
-      align-items: flex-start;
-      gap: 10px;
-    }
-    .dot {
-      flex: none;
-      width: 9px;
-      height: 9px;
-      margin-top: 4px;
-      border-radius: 50%;
-      background: var(--muted);
-      box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.05);
-      transition: background 0.2s, box-shadow 0.2s;
-    }
-    .dot.ok   { background: var(--ok);   box-shadow: 0 0 0 3px rgba(61, 220, 151, 0.18); }
-    .dot.warn { background: var(--warn); box-shadow: 0 0 0 3px rgba(255, 180, 84, 0.18); }
-    .dot.bad  { background: var(--bad);  box-shadow: 0 0 0 3px rgba(255, 107, 107, 0.18); }
-
+    .wrap { display: flex; flex-direction: column; gap: 12px; padding: clamp(12px, 4vw, 16px); }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    h1 { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: 15px; font-weight: 700; }
+    .ver { font-size: 10px; font-weight: 500; color: var(--muted); }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; }
+    .status { display: flex; align-items: flex-start; gap: 10px; }
+    .dot { flex: none; width: 9px; height: 9px; margin-top: 4px; border-radius: 50%; background: var(--muted); box-shadow: 0 0 0 3px rgba(255,255,255,0.05); transition: background 0.2s; }
+    .dot.ok { background: var(--ok); box-shadow: 0 0 0 3px rgba(61,220,151,0.18); }
+    .dot.warn { background: var(--warn); box-shadow: 0 0 0 3px rgba(255,180,84,0.18); }
+    .dot.bad { background: var(--bad); box-shadow: 0 0 0 3px rgba(255,107,107,0.18); }
     .status-text { min-width: 0; flex: 1; }
-    #state {
-      font-size: 12.5px;
-      font-weight: 600;
-      line-height: 1.4;
-      overflow-wrap: anywhere;
-    }
-    #tools {
-      margin-top: 2px;
-      font-size: 11.5px;
-      color: var(--muted);
-      overflow-wrap: anywhere;
-    }
-
-    #servers {
-      margin-top: 10px;
-      padding-top: 10px;
-      border-top: 1px solid var(--border);
-      font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
-      font-size: 11px;
-      line-height: 1.6;
-      color: var(--muted);
-      white-space: pre-line;
-      overflow-wrap: anywhere;
-    }
+    #state { font-size: 12.5px; font-weight: 600; }
+    #tools { margin-top: 2px; font-size: 11.5px; color: var(--muted); }
+    #servers { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); font-family: ui-monospace, Consolas, monospace; font-size: 11px; line-height: 1.6; color: var(--muted); white-space: pre-line; }
     #servers:empty { display: none; }
 
+    /* Connector section */
+    .conn-section { margin-top: 4px; }
+    .conn-title { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; }
+    .conn-add-btn { font-size: 10px; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-2); color: var(--accent); cursor: pointer; font-weight: 600; }
+    .conn-add-btn:hover { background: #30303a; }
+    .conn-list { display: flex; flex-direction: column; gap: 4px; }
+    .conn-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; background: var(--surface-2); font-size: 12px; }
+    .conn-row.conn-down { opacity: 0.5; }
+    .conn-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+    .conn-dot.ok { background: var(--ok); }
+    .conn-dot.bad { background: var(--bad); }
+    .conn-name { flex: 1; font-weight: 600; }
+    .conn-tools { font-size: 10px; color: var(--muted); }
+    .conn-remove { width: 20px; height: 20px; border: none; background: none; color: var(--bad); cursor: pointer; font-size: 12px; border-radius: 4px; }
+    .conn-remove:hover { background: rgba(255,107,107,0.15); }
+    .conn-empty { font-size: 11px; color: var(--muted); text-align: center; padding: 8px; }
+
+    /* Add connector form */
+    #add-connector-form { display: none; margin-top: 8px; padding: 10px; background: var(--surface-2); border-radius: 8px; border: 1px solid var(--border); }
+    #add-connector-form label { display: block; font-size: 10px; color: var(--muted); margin-bottom: 3px; margin-top: 6px; }
+    #add-connector-form input { width: 100%; padding: 6px 8px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; color: var(--text); font-size: 12px; font-family: ui-monospace, Consolas, monospace; }
+    #add-connector-form input:focus { outline: none; border-color: var(--accent); }
+    .conn-add-submit { width: 100%; margin-top: 10px; padding: 8px; border: none; border-radius: 6px; background: var(--accent); color: white; font-weight: 700; font-size: 12px; cursor: pointer; }
+    .conn-add-submit:hover { opacity: 0.9; }
+    #conn-add-msg { margin-top: 6px; font-size: 11px; text-align: center; }
+
     /* Buttons */
-    .actions {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 8px;
-    }
+    .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
     .actions .full { grid-column: 1 / -1; }
-
-    button {
-      width: 100%;
-      min-height: 36px;
-      padding: 8px 10px;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      cursor: pointer;
-      font: inherit;
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--text);
-      background: var(--surface-2);
-      transition: background 0.15s, transform 0.05s, border-color 0.15s;
-    }
-    button:hover { background: #30303a; border-color: rgba(255, 255, 255, 0.16); }
+    button { width: 100%; min-height: 36px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; font: inherit; font-size: 12px; font-weight: 600; color: var(--text); background: var(--surface-2); }
+    button:hover { background: #30303a; border-color: rgba(255,255,255,0.16); }
     button:active { transform: translateY(1px); }
-    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-
-    /* Footer */
-    .hint {
-      margin: 0;
-      font-size: 11px;
-      line-height: 1.5;
-      color: var(--muted);
-      text-align: center;
-    }
-    code {
-      padding: 1px 5px;
-      border-radius: 4px;
-      font-size: 10.5px;
-      background: rgba(255, 255, 255, 0.08);
-    }
+    .hint { margin: 0; font-size: 11px; color: var(--muted); text-align: center; }
+    code { padding: 1px 5px; border-radius: 4px; font-size: 10.5px; background: rgba(255,255,255,0.08); }
+    .section-divider { height: 1px; background: var(--border); margin: 4px 0; }
   </style>
 </head>
 <body>
   <div class="wrap">
     <header>
       <h1>NexusAgent <span class="ver" id="ver"></span></h1>
-      <!-- <span class="badge">DeepSeek</span> --> <!-- DeepSeek hidden (disabled, not deleted) -->
     </header>
 
     <section class="card">
@@ -182,15 +97,36 @@
       <div id="servers"></div>
     </section>
 
+    <!-- Connectors (MCP servers) -->
+    <section class="card conn-section">
+      <div class="conn-title">
+        <span>Connectors (MCP)</span>
+        <button class="conn-add-btn" id="add-connector-btn">+ Add</button>
+      </div>
+      <div class="conn-list" id="conn-list">
+        <div class="conn-empty">Loading...</div>
+      </div>
+      <div id="add-connector-form">
+        <label>Connector ID (e.g. database, scraper)</label>
+        <input type="text" id="conn-id" placeholder="my-connector" />
+        <label>Command (e.g. python, node)</label>
+        <input type="text" id="conn-command" placeholder="python" />
+        <label>Args (space-separated, e.g. path/to/server.py)</label>
+        <input type="text" id="conn-args" placeholder="mcp_server.py" />
+        <button class="conn-add-submit" id="conn-add-submit">Add Connector</button>
+        <div id="conn-add-msg"></div>
+      </div>
+    </section>
+
     <div class="actions">
-      <button class="ghost" id="reconnect">↻ Reconnect</button>
-      <button class="ghost" id="restart">⟳ Restart</button>
-      <button class="ghost full" id="resume" title="Jalankan command yang masih menggantung di sesi aktif">▶ Resume</button>
-      <button class="ghost full" id="settings">⚙ Settings</button>
+      <button id="reconnect">↻ Reconnect</button>
+      <button id="restart">⟳ Restart</button>
+      <button class="full" id="resume">▶ Resume</button>
+      <button class="full" id="settings">⚙ Settings</button>
     </div>
 
     <p class="hint">
-      Start with <code>start.bat</code>. Skills go in <code>.claude/skills/</code>.
+      Start with <code>start.bat</code>. Skills in <code>.claude/skills/</code>.
     </p>
   </div>
   <script src="popup.js"></script>
