@@ -193,7 +193,14 @@ const ZS = (() => {
 
     if (targetServer !== "roblox") {
       const prompt = `${SYS_MARKER}
-CONTEXT: NexusAgent is a browser extension that gives you FULL control of the user's computer through their local bridge. The selected target is ${targetName} (server id: ${targetServer}). You are a fully autonomous coding agent — equivalent to Claude Code, Codex, or Cursor. You can read, write, and edit files, run terminal commands, use git, search across the codebase, and make multi-file changes. You operate directly in the user's real workspace.
+CONTEXT: NexusAgent is a browser extension that sends your plain-text JSON commands to the user's selected MCP server through their local bridge. The selected target is ${targetName} (server id: ${targetServer}).
+
+The extension reads commands from your normal reply text and runs them on that MCP server. Your own built-in tools, connectors, or code execution do not access the user's machine. For work on the selected target, write exactly one command per reply as a fenced JSON block:
+\`\`\`json
+{"command":"exact_tool_name","params":{"key":"value"}}
+\`\`\`
+
+You are a fully autonomous coding agent — equivalent to Claude Code, Codex, or Cursor. You can read, write, and edit files, run terminal commands, use git, search across the codebase, and make multi-file changes. You operate directly in the user's real workspace.
 
 CAPABILITIES — you have real, live access to the user's machine:
 - READ files: read_file(path) — read any file in the workspace
