@@ -1862,17 +1862,8 @@
           };
 
           // Re-inject the command list every REMIND_TOOLS_EVERY successful calls.
-          // Appended UNDER the tool result and clearly marked as a reminder, so a
-          // model that has drifted from the exact command names gets re-anchored
-          // without it looking like a new result to act on. Errors don't count
-          // (they already restate what's wrong) and list_commands is redundant.
           let toSend = feedback;
           // ── Context budget: truncate large results ──────────────────────────
-          // A huge read_file or search_files result can consume the model's entire
-          // context window in one turn. Truncate to MAX_RESULT_CHARS and tell it
-          // to use read_file_lines(start_line, end_line) for the rest.
-          // list_commands is EXEMPT: it carries the tool catalogue the model needs
-          // to function, and truncating it would strip tool names/schemas.
           if (call.tool !== "list_commands" && toSend.length > MAX_RESULT_CHARS) {
             const originalLen = toSend.length;
             toSend = toSend.slice(0, MAX_RESULT_CHARS) +
@@ -1881,28 +1872,36 @@
             diag("result.truncated", { tool: call.tool, original: originalLen, kept: MAX_RESULT_CHARS });
           }
           // ── Context budget: cumulative tracking + auto-checkpoint nudge ─────
-          // Track total chars injected this session. When it exceeds the budget,
-          // append a checkpoint nudge telling the AI to save state.
           A.contextChars += toSend.length;
           A.contextResults++;
           if (A.contextChars > CONTEXT_BUDGET_CHARS) {
             toSend += CONTEXT_CHECKPOINT_NUDGE;
-            // Reset the counter so the nudge fires periodically, not every turn
             A.contextChars = 0;
             diag("context.checkpoint", { results: A.contextResults, budget: CONTEXT_BUDGET_CHARS });
           }
-          if (!isErr && call.tool !== "list_commands" && A.toolList.length) {
+          // ── Error retry guidance (self-correction boost) ────────────────────
+          // When a tool returns an error, append a short nudge that tells Meta AI
+          // to fix and retry — reinforces the system prompt's self-correction rule.
+          if (isErr && call.tool !== "list_commands") {
+            toSend += "\n[Fix the error above and retry with an adjusted command. Do not stop.]";
+          }
+          // ── Progress nudge (autonomy boost) ────────────────────────────────
+          // Every 10 successful tool calls, remind Meta AI to keep going and
+          // update the plan. Prevents it from stopping mid-task to ask "what next?"
+          if (!isErr && call.tool !== "list_commands") {
             A.toolCallsSinceReminder++;
-            if (A.toolCallsSinceReminder >= REMIND_TOOLS_EVERY) {
+            if (A.toolCallsSinceReminder >= 10) {
               A.toolCallsSinceReminder = 0;
-              // Scope the reminder to the primary Roblox server, exactly like
-              // list_commands: re-injecting EVERY connected server's tools (Blender
-              // etc.) merged flat would bloat the model's context - the opposite of
-              // what the model gets when it lists commands itself. Anti-drift only
-              // needs the primary Roblox set; addon commands were listed on demand
-              // and the bridge routes by name regardless.
+              toSend += "\n[Progress check: " + A.contextResults + " commands done. " +
+                "If the task is not complete, continue with the next step. " +
+                "Call plan_set to update your progress.]";
+              diag("progress.nudge", { results: A.contextResults });
+            }
+          }
+          // ── Tool reminder (anti-drift) ─────────────────────────────────────
+          if (!isErr && call.tool !== "list_commands" && A.toolList.length) {
+            if (A.toolCallsSinceReminder >= REMIND_TOOLS_EVERY) {
               toSend += ZS.toolsReminder(activeTools(), ui.getTargetName(), selectedTargetId);
-              if (selectedTargetId === "roblox") toSend += "\n" + ZS.memoryNudge();
               diag("tools.reminder", { after: REMIND_TOOLS_EVERY });
             }
           }
