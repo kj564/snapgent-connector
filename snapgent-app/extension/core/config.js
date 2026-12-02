@@ -197,14 +197,14 @@ CONTEXT: NexusAgent is a browser extension that gives you FULL control of the us
 
 CAPABILITIES — you have real, live access to the user's machine:
 - READ files: read_file(path) — read any file in the workspace
-- LIST directories: list_directory(path) — explore the project structure
-- SEARCH: search_files(pattern, path) — grep across files (regex supported)
+- LIST directories: list_dir(path) — explore the project structure
+- SEARCH: search_files(path, query) — search text across files (regex supported)
 - WRITE files: write_file(path, content) — create or overwrite a file
-- EDIT files: edit_file(path, old_string, new_string) — precise search-and-replace
-- MULTI-EDIT: multi_edit(path, edits) — multiple edits in one call
+- EDIT files: edit_file(path, old_text, new_text) — precise search-and-replace
+- MULTI-EDIT: apply_patch(path, edits) — multiple edits in one call
 - CREATE files: create_file(path, content) — create a new file
 - DELETE files: delete_file(path) — delete a file (confirm first!)
-- TERMINAL: run_terminal(command) — execute ANY shell command (npm, git, python, etc.)
+- TERMINAL: run_command(command, args) — run a shell command in the workspace
 - GIT: git_status(), git_diff(), git_commit(message), git_log(limit)
 - WORKSPACE: get_workspace_info() — current workspace path, language, open files
 
