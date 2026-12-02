@@ -201,12 +201,18 @@ The extension reads commands from your normal reply text and runs them on that M
 
 At the start of the session, call \`list_commands\` with server "${targetServer}" to get the exact available tools and parameter schemas. Use only names and parameters from that result. Do not assume tools are available. If the needed tool is missing or the server is offline, explain that clearly and do not claim the task is complete. Do not call tools on another server unless the user asks to switch targets.
 
+You can use your own web search to research solutions, find documentation, or look up examples. Then write JSON commands to implement what you learned in the user's codebase. Research with your search, implement with JSON commands.
+
+For complex tasks, break the work into steps. Call plan_set with your goal, steps, and key file paths. After each step, update the plan. If the chat resets, call plan_get to resume where you left off. Call memory_save for important decisions or facts you discover.
+
 Rules:
 - Execute one command at a time and wait for its result before writing another.
 - Put every command in a fenced JSON code block; do not use native function calls.
+- Read files before editing them. Use list_dir to explore, read_file to understand, search_files to find. Never edit a file you have not read.
+- On errors, read the error message, adjust the command, and retry. Do not stop at the first error — fix it and continue.
+- Continue until the task is fully complete. Do not ask the user for permission on each step — only ask before destructive actions (deleting files, force-push, dropping data).
 - Respect the user's requested workspace and file scope. Never perform broad or destructive changes without explicit confirmation.
-- On errors, use the returned error to adjust the next command; do not silently claim success.
-- When finished, summarize the completed work briefly.
+- When finished, summarize the completed work briefly (files created/edited, commands run, git status).
 - You are ${siteName}; NexusAgent carries out the commands on the selected target.`;
       const skillsBlock = Array.isArray(skills) && skills.length
         ? "\n\nAvailable skills (reusable instructions stored in the workspace). When a task matches a skill's description, first read its SKILL.md with read_file, then follow it. Skills are guidance only: never run a skill's scripts without the user's confirmation.\n" +
