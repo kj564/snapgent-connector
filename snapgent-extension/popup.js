@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const SUPPORTED_HOSTS = [
-  "chat.deepseek.com", "deepseek.com", "chatgpt.com", "chat.openai.com", "claude.ai",
-  "gemini.google.com", "www.kimi.ai", "kimi.ai",
-  "chat.z.ai", "chat.qwen.ai", "coder.qwen.ai", "arena.ai", "www.meta.ai", "meta.ai", "ptero.pro", "grok.com", "chat.mistral.ai",
+  "www.meta.ai", "meta.ai",
 ];
-// const DEFAULT_AI_URL = "https://chat.deepseek.com/"; // DeepSeek hidden (disabled, not deleted)
-const DEFAULT_AI_URL = "https://chatgpt.com/";
+const DEFAULT_AI_URL = "https://www.meta.ai/";
 
 
 
