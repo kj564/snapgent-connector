@@ -865,6 +865,10 @@ const ZSProvider = (() => {
     // screen_capture is exposed (main.js BLOCKED_TOOLS gate). The send-with-image
     // path is wired from the live DOM contract but not yet exercised end-to-end.
     supportsVision: true,
+    // Meta AI aggressively summarises its context mid-conversation and
+    // "forgets" it can write JSON commands. Re-inject the system prompt
+    // every 6 results to keep it on track (rides on a tool result, free).
+    resendSystemEvery: 6,
     timings,
     // React reconciles a turn's content subtree on every update, wiping a chip
     // placed inside it. Anchor chips at the turn-element level instead.

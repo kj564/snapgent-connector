@@ -2275,6 +2275,10 @@
 
       const allPaths = [];
       for (const dir of skillDirs) {
+        // find_files returns ERROR for missing dirs — catch silently so
+        // Meta AI never sees "Path not found" errors from the skill scan
+        // (those errors make Meta AI think the bridge is broken and it
+        // refuses to continue writing JSON commands).
         const found = await bg({ type: "call_tool", name: findTool.name,
           arguments: { path: dir, pattern: "**/SKILL.md" }, timeout: 5000 }).catch(() => null);
         if (found && found.ok && found.text) {
