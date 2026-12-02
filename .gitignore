@@ -1,5 +1,9 @@
 # Build artifacts
+# Note: bridge.exe and vscode_mcp.exe ARE tracked (needed for Windows users
+# without Python). Only ignore OTHER .exe files.
 *.exe
+!bridge.exe
+!vscode_mcp.exe
 *.spec
 __pycache__/
 *.pyc
