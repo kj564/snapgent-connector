@@ -283,10 +283,19 @@ class MCPHttpServer:
             payload["id"] = self._next_id
             self._next_id += 1
         data = json.dumps(payload).encode("utf-8")
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        # OAuth: if client_id/client_secret are in config env, add Basic auth header
+        env = self.config.get("env", {})
+        client_id = env.get("MCP_CLIENT_ID", "")
+        client_secret = env.get("MCP_CLIENT_SECRET", "")
+        if client_id and client_secret:
+            import base64
+            credentials = base64.b64encode(f"{client_id}:{client_secret}".encode()).decode()
+            headers["Authorization"] = f"Basic {credentials}"
         req = urllib.request.Request(
             self.url,
             data=data,
-            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            headers=headers,
             method="POST",
         )
         try:
@@ -1204,6 +1213,11 @@ class Bridge:
                         "by hand, or set ZS_BRIDGE_ALLOW_ADD_SERVER=1 to enable."
                     )
                 servers[server_id] = {"command": command, "args": args, "env": env}
+                # HTTP transport: store url + transport flag
+                transport = request.get("transport")
+                url = request.get("url")
+                if transport == "http" and url:
+                    servers[server_id] = {"transport": "http", "url": url, "env": env}
             temp_path = CONFIG_PATH.with_suffix(".json.tmp")
             temp_path.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             temp_path.replace(CONFIG_PATH)

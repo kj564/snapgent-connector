@@ -112,7 +112,7 @@
         <label>Type</label>
         <select id="conn-type" style="width:100%;padding:6px 8px;background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:12px;">
           <option value="stdio">Local (stdio — python/node + script)</option>
-          <option value="http">HTTP (e.g. localhost:3000/mcp)</option>
+          <option value="http">HTTP / HTTPS (e.g. https://your-app.com/mcp)</option>
         </select>
         <div id="conn-stdio-fields">
           <label>Command (e.g. python, node)</label>
@@ -121,8 +121,15 @@
           <input type="text" id="conn-args" placeholder="mcp_server.py" />
         </div>
         <div id="conn-http-fields" style="display:none">
-          <label>URL (e.g. http://localhost:3000/mcp)</label>
-          <input type="text" id="conn-url" placeholder="http://localhost:3000/mcp" />
+          <label>Server URL (https://your-app.com/mcp)</label>
+          <input type="text" id="conn-url" placeholder="https://your-app-link.com/mcp" />
+          <details style="margin-top:6px">
+            <summary style="font-size:10px;color:var(--muted);cursor:pointer">OAuth / Additional Settings</summary>
+            <label style="margin-top:6px">Client ID (OAuth)</label>
+            <input type="text" id="conn-client-id" placeholder="optional" />
+            <label>Client Secret (OAuth)</label>
+            <input type="text" id="conn-client-secret" placeholder="optional" type="password" />
+          </details>
         </div>
         <button class="conn-add-submit" id="conn-add-submit">Add Connector</button>
         <div id="conn-add-msg"></div>

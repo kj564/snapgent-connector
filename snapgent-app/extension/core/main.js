@@ -3642,7 +3642,6 @@
             <select id="zs-target" aria-label="MCP target" hidden tabindex="-1">
               <option value="none">None</option>
               <option value="vscode">VS Code</option>
-              <option value="roblox">Roblox Studio</option>
             </select>
             <button id="zs-target-btn" type="button" aria-haspopup="listbox" aria-label="Choose MCP target"><span id="zs-target-name"></span></button>
             <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
@@ -3859,9 +3858,7 @@
 
     function getTargetName(id = selectedTargetId) {
       if (id === "none") return "None";
-      if (id === "roblox") return "Roblox Studio";
       if (id === "vscode") return "VS Code";
-      if (id === "effectcraft") return "EffectCraft";
       const server = mergedMcpServers().find((item) => item.id === id);
       return server ? server.name : id;
     }
@@ -3947,8 +3944,6 @@
     function allMcpOptions() {
       const base = [
         { id: "vscode", name: "VS Code" },
-        { id: "roblox", name: "Roblox Studio" },
-        { id: "effectcraft", name: "EffectCraft" },
       ];
       const extra = mergedMcpServers()
         .filter((s) => !base.some((b) => b.id === s.id))

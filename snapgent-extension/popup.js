@@ -125,7 +125,7 @@ document.getElementById("conn-add-submit").addEventListener("click", () => {
   if (type === "http") {
     const url = document.getElementById("conn-url").value.trim();
     if (!url) {
-      msg.textContent = "URL is required for HTTP connector.";
+      msg.textContent = "Server URL is required.";
       msg.style.color = "var(--bad)";
       return;
     }
@@ -133,6 +133,12 @@ document.getElementById("conn-add-submit").addEventListener("click", () => {
     payload.url = url;
     payload.command = "";
     payload.args = [];
+    // OAuth fields (optional)
+    const clientId = document.getElementById("conn-client-id").value.trim();
+    const clientSecret = document.getElementById("conn-client-secret").value.trim();
+    if (clientId || clientSecret) {
+      payload.env = { MCP_CLIENT_ID: clientId, MCP_CLIENT_SECRET: clientSecret };
+    }
   } else {
     const command = document.getElementById("conn-command").value.trim();
     const args = document.getElementById("conn-args").value.trim();
