@@ -102,29 +102,53 @@ document.getElementById("add-connector-btn").addEventListener("click", () => {
   form.style.display = form.style.display === "none" ? "block" : "none";
 });
 
+// Toggle stdio vs http fields
+document.getElementById("conn-type").addEventListener("change", (e) => {
+  const isHttp = e.target.value === "http";
+  document.getElementById("conn-stdio-fields").style.display = isHttp ? "none" : "block";
+  document.getElementById("conn-http-fields").style.display = isHttp ? "block" : "none";
+});
+
 document.getElementById("conn-add-submit").addEventListener("click", () => {
   const id = document.getElementById("conn-id").value.trim();
-  const command = document.getElementById("conn-command").value.trim();
-  const args = document.getElementById("conn-args").value.trim();
+  const type = document.getElementById("conn-type").value;
   const msg = document.getElementById("conn-add-msg");
 
-  if (!id || !command) {
-    msg.textContent = "ID and command are required.";
+  if (!id) {
+    msg.textContent = "ID is required.";
     msg.style.color = "var(--bad)";
     return;
   }
 
-  const argList = args ? args.split(/\s+/).filter(Boolean) : [];
+  let payload = { type: "add_server", server_id: id, env: {} };
+
+  if (type === "http") {
+    const url = document.getElementById("conn-url").value.trim();
+    if (!url) {
+      msg.textContent = "URL is required for HTTP connector.";
+      msg.style.color = "var(--bad)";
+      return;
+    }
+    payload.transport = "http";
+    payload.url = url;
+    payload.command = "";
+    payload.args = [];
+  } else {
+    const command = document.getElementById("conn-command").value.trim();
+    const args = document.getElementById("conn-args").value.trim();
+    if (!command) {
+      msg.textContent = "Command is required for stdio connector.";
+      msg.style.color = "var(--bad)";
+      return;
+    }
+    payload.command = command;
+    payload.args = args ? args.split(/\s+/).filter(Boolean) : [];
+  }
+
   msg.textContent = "Adding...";
   msg.style.color = "var(--muted)";
 
-  chrome.runtime.sendMessage({
-    type: "add_server",
-    server_id: id,
-    command: command,
-    args: argList,
-    env: {},
-  }, (response) => {
+  chrome.runtime.sendMessage(payload, (response) => {
     if (chrome.runtime.lastError) {
       msg.textContent = "Error: " + chrome.runtime.lastError.message;
       msg.style.color = "var(--bad)";
@@ -134,6 +158,7 @@ document.getElementById("conn-add-submit").addEventListener("click", () => {
       msg.textContent = `Connector "${id}" added!`;
       msg.style.color = "var(--ok)";
       document.getElementById("conn-id").value = "";
+      document.getElementById("conn-url").value = "";
       document.getElementById("conn-command").value = "";
       document.getElementById("conn-args").value = "";
       setTimeout(() => {

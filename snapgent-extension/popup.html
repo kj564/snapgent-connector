@@ -109,10 +109,21 @@
       <div id="add-connector-form">
         <label>Connector ID (e.g. database, scraper)</label>
         <input type="text" id="conn-id" placeholder="my-connector" />
-        <label>Command (e.g. python, node)</label>
-        <input type="text" id="conn-command" placeholder="python" />
-        <label>Args (space-separated, e.g. path/to/server.py)</label>
-        <input type="text" id="conn-args" placeholder="mcp_server.py" />
+        <label>Type</label>
+        <select id="conn-type" style="width:100%;padding:6px 8px;background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:12px;">
+          <option value="stdio">Local (stdio — python/node + script)</option>
+          <option value="http">HTTP (e.g. localhost:3000/mcp)</option>
+        </select>
+        <div id="conn-stdio-fields">
+          <label>Command (e.g. python, node)</label>
+          <input type="text" id="conn-command" placeholder="python" />
+          <label>Args (space-separated, e.g. path/to/server.py)</label>
+          <input type="text" id="conn-args" placeholder="mcp_server.py" />
+        </div>
+        <div id="conn-http-fields" style="display:none">
+          <label>URL (e.g. http://localhost:3000/mcp)</label>
+          <input type="text" id="conn-url" placeholder="http://localhost:3000/mcp" />
+        </div>
         <button class="conn-add-submit" id="conn-add-submit">Add Connector</button>
         <div id="conn-add-msg"></div>
       </div>

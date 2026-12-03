@@ -222,6 +222,96 @@ def _json_line(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
+class MCPHttpServer:
+    """MCP server connected via HTTP (Streamable HTTP transport).
+
+    Supports MCP servers that expose a URL endpoint (e.g. http://localhost:3000/mcp)
+    instead of running as a subprocess. Uses HTTP POST for JSON-RPC requests.
+
+    Config format:
+        {"transport": "http", "url": "http://localhost:3000/mcp"}
+    """
+    def __init__(self, server_id: str, config: Dict[str, Any]) -> None:
+        self.server_id = server_id
+        self.config = config
+        self.url = config.get("url", "")
+        self.tools: List[Dict[str, Any]] = []
+        self._next_id = 1
+        self.error: Optional[str] = None
+        self.ready = False
+
+    @property
+    def alive(self) -> bool:
+        return self.ready
+
+    async def start(self) -> bool:
+        if not self.url:
+            self.error = "HTTP MCP server URL is missing."
+            log(f"[{self.server_id}] {self.error}")
+            return False
+        try:
+            result = await self._http_request("initialize", {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "nexusagent-bridge", "version": "4.0.0"},
+            })
+            server_info = result.get("serverInfo", {})
+            log(f"[{self.server_id}] HTTP MCP connected: {server_info.get('name', '?')} v{server_info.get('version', '?')}")
+            await self._http_request("notifications/initialized", {})
+            tools_result = await self._http_request("tools/list", {})
+            self.tools = tools_result.get("tools", []) if isinstance(tools_result, dict) else []
+            self.ready = True
+            self.error = None
+            log(f"[{self.server_id}] HTTP MCP ready ({len(self.tools)} tools)")
+            return True
+        except Exception as e:
+            self.error = str(e)
+            self.ready = False
+            log(f"[{self.server_id}] HTTP MCP failed to connect: {self.error}")
+            return False
+
+    async def stop(self) -> None:
+        self.ready = False
+        self.tools = []
+
+    async def _http_request(self, method: str, params: Dict[str, Any], timeout: float = 30) -> Any:
+        """Send a JSON-RPC request via HTTP POST. Notifications (no id) get no response."""
+        import urllib.request
+        is_notification = method.startswith("notifications/")
+        payload = {"jsonrpc": "2.0", "method": method, "params": params}
+        if not is_notification:
+            payload["id"] = self._next_id
+            self._next_id += 1
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            self.url,
+            data=data,
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            method="POST",
+        )
+        try:
+            def _do_request():
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    body = resp.read().decode("utf-8")
+                    return json.loads(body) if body.strip() else {}
+            response = await asyncio.to_thread(_do_request)
+        except Exception as e:
+            raise RuntimeError(f"HTTP request to {self.url} failed: {e}")
+        if is_notification:
+            return {}
+        if "error" in response:
+            detail = response["error"]
+            msg = detail.get("message", str(detail)) if isinstance(detail, dict) else str(detail)
+            raise RuntimeError(msg)
+        return response.get("result", {})
+
+    async def call_tool(self, tool_name: str, arguments: Dict[str, Any], timeout: float) -> Dict[str, Any]:
+        if not self.alive:
+            raise RuntimeError(self.error or f"{self.server_id} HTTP MCP server is offline.")
+        result = await self._http_request("tools/call", {"name": tool_name, "arguments": arguments}, timeout=timeout)
+        return result if isinstance(result, dict) else {"content": [{"text": str(result)}]}
+
+
 class MCPServer:
     def __init__(self, server_id: str, config: Dict[str, Any]) -> None:
         self.server_id = server_id
@@ -594,7 +684,9 @@ class Bridge:
     async def start_servers(self) -> None:
         config = self.load_config()
         self.servers = {
-            server_id: MCPServer(server_id, server_config)
+            server_id: (MCPHttpServer(server_id, server_config)
+                        if server_config.get("transport") == "http"
+                        else MCPServer(server_id, server_config))
             for server_id, server_config in config.items()
         }
         async def _start_one(server: MCPServer) -> None:
