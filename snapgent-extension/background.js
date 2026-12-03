@@ -109,6 +109,113 @@ let studioApp = null;
 // "open Roblox Studio" wording completely fails to convey.
 let studioProc = null;
 
+// ── HTTP MCP servers (handled directly by extension, bypass bridge) ──────
+// bridge.exe doesn't support HTTP transport. So the extension's service worker
+// handles HTTP MCP servers directly via fetch(). This works with bridge.exe
+// (no Python needed) and with bridge.py.
+let httpServers = {}; // { id: { url, env, tools, alive, nextId } }
+
+async function httpMcpRequest(serverId, method, params, timeout = 30000) {
+  const srv = httpServers[serverId];
+  if (!srv) throw new Error(`Unknown HTTP server: ${serverId}`);
+  const isNotification = method.startsWith("notifications/");
+  const payload = { jsonrpc: "2.0", method, params };
+  if (!isNotification) {
+    payload.id = srv.nextId++;
+  }
+  const headers = { "Content-Type": "application/json", "Accept": "application/json" };
+  // OAuth support
+  const clientId = srv.env?.MCP_CLIENT_ID;
+  const clientSecret = srv.env?.MCP_CLIENT_SECRET;
+  if (clientId && clientSecret) {
+    const cred = btoa(`${clientId}:${clientSecret}`);
+    headers["Authorization"] = `Basic ${cred}`;
+  }
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeout);
+    const resp = await fetch(srv.url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+      signal: ctrl.signal,
+    });
+    clearTimeout(timer);
+    if (isNotification) return {};
+    const body = await resp.json();
+    if (body.error) {
+      const msg = body.error.message || JSON.stringify(body.error);
+      throw new Error(msg);
+    }
+    return body.result || {};
+  } catch (e) {
+    if (e.name === "AbortError") throw new Error(`HTTP MCP request timed out (${timeout}ms)`);
+    throw new Error(`HTTP request to ${srv.url} failed: ${e.message || e}`);
+  }
+}
+
+async function initHttpServer(serverId, config) {
+  if (!config.url) return false;
+  httpServers[serverId] = { url: config.url, env: config.env || {}, tools: [], alive: false, nextId: 1 };
+  try {
+    const result = await httpMcpRequest(serverId, "initialize", {
+      protocolVersion: "2024-11-05",
+      capabilities: {},
+      clientInfo: { name: "nexusagent-ext", version: "4.0.0" },
+    }, 10000);
+    await httpMcpRequest(serverId, "notifications/initialized", {}, 5000);
+    const toolsResult = await httpMcpRequest(serverId, "tools/list", {}, 10000);
+    httpServers[serverId].tools = toolsResult.tools || [];
+    httpServers[serverId].alive = true;
+    log(`[http-mcp] ${serverId} connected: ${httpServers[serverId].tools.length} tools`);
+    return true;
+  } catch (e) {
+    httpServers[serverId].alive = false;
+    log(`[http-mcp] ${serverId} failed: ${e.message}`);
+    return false;
+  }
+}
+
+async function initAllHttpServers() {
+  // Load HTTP server configs from chrome.storage
+  const data = await chrome.storage.local.get("httpMcpServers");
+  const saved = data.httpMcpServers || {};
+  for (const [id, config] of Object.entries(saved)) {
+    if (config.transport === "http" && config.url) {
+      await initHttpServer(id, config);
+    }
+  }
+  broadcastStatus();
+}
+
+function getHttpTools() {
+  const tools = [];
+  for (const [id, srv] of Object.entries(httpServers)) {
+    if (srv.alive) {
+      for (const tool of srv.tools) {
+        tools.push({ ...tool, server: id, _http: true });
+      }
+    }
+  }
+  return tools;
+}
+
+function getHttpServersStatus() {
+  return Object.entries(httpServers).map(([id, srv]) => ({
+    id, alive: srv.alive, tools: srv.alive ? srv.tools.length : 0,
+  }));
+}
+
+// Check if a tool name belongs to an HTTP server
+function findHttpTool(toolName, serverId) {
+  for (const [id, srv] of Object.entries(httpServers)) {
+    if (srv.alive && srv.tools.some(t => t.name === toolName)) {
+      if (!serverId || serverId === id) return id;
+    }
+  }
+  return null;
+}
+
 function log(...a) {
   console.log("[zs-bg]", ...a);
 }
@@ -405,7 +512,10 @@ function failAllPending(reason) {
 
 // ── status push to any open DeepSeek tab + popup ─────────────────────────
 function statusObj() {
-  return { type: "zs-status", connected, mcpAlive, bridgeVersion, studio: studioConnected, studioApp, studioProc, tools: toolsCache.length, servers: serversCache };
+  // Merge bridge servers + HTTP servers
+  const allServers = [...(serversCache || []), ...getHttpServersStatus()];
+  const allTools = toolsCache.length + getHttpTools().length;
+  return { type: "zs-status", connected, mcpAlive, bridgeVersion, studio: studioConnected, studioApp, studioProc, tools: allTools, servers: allServers };
 }
 
 function broadcastStatus() {
@@ -451,17 +561,31 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         });
         break;
       case "list_tools": {
-        // Prefer a live refresh; fall back to cache so the loop never stalls.
-        // 10s, not 25s: a catalogue request only blocks this long when one of the
-        // MCP servers is dead (typically Roblox in a degraded, Blender-only
-        // session), and in that exact case we already hold a perfectly good cached
-        // catalogue. Waiting the full 25s just froze the boot for no new data.
         const r = await send({ type: "list_tools" }, 10000);
-        if (r.ok) sendResponse({ ok: true, tools: r.tools });
-        else sendResponse({ ok: toolsCache.length > 0, tools: toolsCache, error: r.error });
+        const bridgeTools = (r.ok ? r.tools : toolsCache) || [];
+        // Merge bridge tools + HTTP MCP tools
+        const allTools = [...bridgeTools, ...getHttpTools()];
+        sendResponse({ ok: allTools.length > 0, tools: allTools });
         break;
       }
       case "call_tool": {
+        // Check if this tool belongs to an HTTP MCP server
+        const httpServerId = findHttpTool(msg.name, msg.server);
+        if (httpServerId) {
+          // Handle via HTTP directly (bypass bridge)
+          try {
+            const timeout = (msg.timeout || 120000) + 10000;
+            const result = await httpMcpRequest(httpServerId, "tools/call", {
+              name: msg.name, arguments: msg.arguments,
+            }, Math.min(timeout, 300000));
+            const text = (result.content || []).map(c => c.text || "").join("\n");
+            sendResponse({ ok: true, text });
+          } catch (e) {
+            sendResponse({ ok: false, error: e.message || String(e) });
+          }
+          break;
+        }
+        // Normal: forward to bridge (stdio servers)
         const timeout = (msg.timeout || 120000) + 10000;
         const r = await send(
           { type: "call_tool", name: msg.name, arguments: msg.arguments, timeout: msg.timeout, server: msg.server, turn: msg.turn },
@@ -481,16 +605,39 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         break;
       }
       case "add_server": {
-        const r = await send({
-          type: "add_server", server_id: msg.server_id,
-          command: msg.command, args: msg.args, env: msg.env,
-        }, 15000);
-        sendResponse(r);
+        if (msg.transport === "http" && msg.url) {
+          // HTTP server: store in chrome.storage, init directly (no bridge needed)
+          const data = await chrome.storage.local.get("httpMcpServers");
+          const saved = data.httpMcpServers || {};
+          saved[msg.server_id] = { transport: "http", url: msg.url, env: msg.env || {} };
+          await chrome.storage.local.set({ httpMcpServers: saved });
+          const ok = await initHttpServer(msg.server_id, saved[msg.server_id]);
+          sendResponse({ ok, error: ok ? null : "Failed to connect to HTTP MCP server" });
+        } else {
+          // stdio server: forward to bridge
+          const r = await send({
+            type: "add_server", server_id: msg.server_id,
+            command: msg.command, args: msg.args, env: msg.env,
+            transport: msg.transport, url: msg.url,
+          }, 15000);
+          sendResponse(r);
+        }
         break;
       }
       case "remove_server": {
-        const r = await send({ type: "remove_server", server_id: msg.server_id }, 15000);
-        sendResponse(r);
+        // Check if it's an HTTP server
+        if (httpServers[msg.server_id]) {
+          delete httpServers[msg.server_id];
+          const data = await chrome.storage.local.get("httpMcpServers");
+          const saved = data.httpMcpServers || {};
+          delete saved[msg.server_id];
+          await chrome.storage.local.set({ httpMcpServers: saved });
+          sendResponse({ ok: true });
+          broadcastStatus();
+        } else {
+          const r = await send({ type: "remove_server", server_id: msg.server_id }, 15000);
+          sendResponse(r);
+        }
         break;
       }
       case "reconnect":
@@ -506,7 +653,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 });
 
 // Wake/keepalive hooks.
-chrome.runtime.onStartup.addListener(connect);
-chrome.runtime.onInstalled.addListener(connect);
+chrome.runtime.onStartup.addListener(() => { connect(); initAllHttpServers(); });
+chrome.runtime.onInstalled.addListener(() => { connect(); initAllHttpServers(); });
 
 connect();
+initAllHttpServers();
