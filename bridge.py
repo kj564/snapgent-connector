@@ -1189,35 +1189,35 @@ class Bridge:
                     raise RuntimeError("The VS Code MCP server cannot be removed.")
                 servers.pop(server_id, None)
             else:
-                command = request.get("command")
-                args = request.get("args", [])
                 env = request.get("env", {})
-                if not isinstance(command, str) or not command.strip():
-                    raise RuntimeError("MCP server command is required.")
-                if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
-                    raise RuntimeError("MCP server args must be an array of strings.")
                 if not isinstance(env, dict) or not all(isinstance(k, str) for k in env):
                     raise RuntimeError("MCP server env must be an object.")
-                # add_server is disabled by default. It stores arbitrary commands
-                # to config.json and the bridge executes them — that is a code
-                # execution vector for any client that passes the Origin check.
-                # The previous "SAFE_INTERPRETERS" filter was false security: a
-                # file named python.exe can be anything, and an interpreter that
-                # passes the check can still run arbitrary scripts.
-                # To enable: set ZS_BRIDGE_ALLOW_ADD_SERVER=1
-                # Then edit config.json by hand (the intended workflow).
-                ALLOW_ADD_SERVER = os.environ.get("ZS_BRIDGE_ALLOW_ADD_SERVER") == "1"
-                if not ALLOW_ADD_SERVER:
-                    raise RuntimeError(
-                        "add_server is disabled for security. Edit config.json "
-                        "by hand, or set ZS_BRIDGE_ALLOW_ADD_SERVER=1 to enable."
-                    )
-                servers[server_id] = {"command": command, "args": args, "env": env}
-                # HTTP transport: store url + transport flag
-                transport = request.get("transport")
-                url = request.get("url")
+
+                # ── HTTP transport: no command needed, just URL ──────────────
+                transport = request.get("transport", "")
+                url = request.get("url", "")
                 if transport == "http" and url:
+                    # HTTP connectors are safe — no subprocess, just HTTP POST.
+                    # No need for ALLOW_ADD_SERVER gate.
                     servers[server_id] = {"transport": "http", "url": url, "env": env}
+                else:
+                    # ── stdio transport: requires command ────────────────────
+                    command = request.get("command", "")
+                    args = request.get("args", [])
+                    if not isinstance(command, str) or not command.strip():
+                        raise RuntimeError("MCP server command is required (for stdio). For HTTP servers, select 'HTTP' type and provide a URL.")
+                    if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+                        raise RuntimeError("MCP server args must be an array of strings.")
+                    # add_server is disabled by default for stdio (code execution risk).
+                    # HTTP servers are allowed (no subprocess risk).
+                    ALLOW_ADD_SERVER = os.environ.get("ZS_BRIDGE_ALLOW_ADD_SERVER") == "1"
+                    if not ALLOW_ADD_SERVER:
+                        raise RuntimeError(
+                            "add_server for stdio is disabled for security. Edit config.json "
+                            "by hand, or set ZS_BRIDGE_ALLOW_ADD_SERVER=1. "
+                            "For HTTP servers, use the HTTP type instead."
+                        )
+                    servers[server_id] = {"command": command, "args": args, "env": env}
             temp_path = CONFIG_PATH.with_suffix(".json.tmp")
             temp_path.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             temp_path.replace(CONFIG_PATH)
