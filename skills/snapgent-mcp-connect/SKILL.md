@@ -5,7 +5,7 @@ description: Connect MCP servers to the Snapgent/NexusAgent extension (Muse prov
 
 # Snapgent MCP Connect
 
-Playbook for connecting MCP servers to NexusAgent (extension v4.3.0+, package
+Playbook for connecting MCP servers to NexusAgent (extension v4.4.0+, package
 `~/workspace/projects/snapgent-muse/package/`, branch `feat/muse-provider`,
 PR #1 in `kj564/snapgent-connector`). Reply to imi in Indonesian.
 
@@ -115,3 +115,19 @@ terbuka di VS Code supaya tools > 0.
 - Deliverable pola imi: zip root `snapgent-connector-main/` untuk upgrade
   in-place `D:\LOL\Downloads\`, push branch `feat/muse-provider` PR #1,
   main tidak ditimpa, laporkan ukuran+SHA256+commit.
+
+## Kendali OS v4.4.0 (lokal-tab, tanpa relay)
+
+Server `os` (`os_mcp.py`, 18 tool `os_*`) selalu tersedia di samping
+target terpilih. Approval bertier ditegakkan bridge (`os_policy.py`):
+Tier 0/1 auto tercatat audit, Tier 2 approval per aksi (selalu hanya
+pola non-sensitif, terlihat + bisa dicabut di popup), Tier 3 hapus
+tanpa selalu, file sensitif/path luar roots/shell destruktif ditolak
+selalu. Screenshot/input opt-in default mati + tetap approval. Pause
+di popup = kill switch semua tool OS. Audit `logs/audit.jsonl`
+hash-chain, tanpa isi clipboard/teks/token. Auto-start chat kosong
+toggle popup default nyala; chat berisi tidak disuntik bootstrap.
+Jangan pernah menyarankan Cloudflare/relay/daemon/Tailscale untuk
+jalur ini — user menolaknya, tab terbuka tidak masalah. Approval
+hanya dari kartu bar/popup, jangan minta user mengetik persetujuan
+di chat, jangan retry tool yang ditolak/kedaluwarsa.

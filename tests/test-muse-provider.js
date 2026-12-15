@@ -87,7 +87,7 @@ assert(!bridge.includes("muse.ai"), "bridge origin policy not loosened for muse.
 // User hit: "'background.scripts' requires manifest version of 2 or lower"
 // and CSP blocking fetch to https://localhost:3000/mcp.
 assert.strictEqual(manifest.manifest_version, 3);
-assert.strictEqual(manifest.version, "4.3.0");
+assert.strictEqual(manifest.version, "4.4.0");
 assert(manifest.background && manifest.background.service_worker === "background.js",
   "MV3 service_worker kept");
 assert(!("scripts" in manifest.background),
@@ -221,7 +221,7 @@ const overlay = read("snapgent-extension/overlay.css");
 assert(overlay.includes("v4.3.0 UI refresh"), "overlay bar refresh layer");
 assert(!bridge.includes("class MCPHttpServer"),
   "bridge HTTP client removed (extension owns HTTP MCP; no SSRF surface)");
-assert(bridge.includes('server_id in ("roblox", "vscode", "memory")'),
+assert(bridge.includes('PROTECTED_SERVER_IDS'),
   "builtin servers protected from overwrite/remove");
 assert(bridge.includes("_studio_cache"), "studio_status cached");
 assert(bridge.includes("do not retry a"), "timeout message warns against blind retry");
@@ -231,5 +231,39 @@ assert(vscode.includes("_active_folder_cached"), "vscode root probe cached");
 assert(!vscode.includes('_tool("run_command"'), "run_command not advertised");
 assert(!vscode.includes("structuredContent"), "no duplicated result payload");
 assert(vscode.includes("max(1, min(300,"), "run_terminal timeout clamped");
+
+// 7) v4.4.0: local-tab OpenClaw-level (auto-start, OS control, approval).
+assert(manifest.permissions.includes("alarms"), "alarms permission for MV3 wake reconnect");
+assert(bg.includes("zsAutoStart"), "background auto-start setting");
+assert(bg.includes("approval_request"), "background approval queue");
+assert(bg.includes("revoke_always_pattern"), "background forwards always-pattern revoke");
+assert(bg.includes("chrome.alarms"), "background alarm wake reconnect");
+const main = read("snapgent-extension/core/main.js");
+assert(main.includes("maybeAutoStart"), "main auto-start on empty chat");
+assert(main.includes("approval_decision"), "main approval card decision");
+assert(main.includes("os_"), "main routes os tools beside selected target");
+assert(popupHtml.includes('id="auto-start"'), "popup auto-start toggle");
+assert(popupHtml.includes('id="os-pause"'), "popup Pause kill switch");
+assert(popupHtml.includes('id="os-always"'), "popup always-pattern list");
+assert(popup.includes("revoke_always_pattern"), "popup revoke always pattern");
+assert(bridge.includes("PROTECTED_SERVER_IDS") && bridge.includes('"os"'),
+  "os server protected");
+assert(bridge.includes("approval_request") && bridge.includes("plan_hash"),
+  "bridge canonical-plan approval");
+assert(bridge.includes("audit.jsonl") || bridge.includes("AUDIT_PATH"),
+  "bridge hash-chained audit");
+assert(bridge.includes("revoke_always_pattern"), "bridge revoke always pattern");
+const setup44 = read("setup-config.ps1");
+assert(setup44.includes("os_mcp"), "setup registers os_mcp");
+assert(setup44.includes("osControl"), "setup creates osControl defaults");
+const startBat = read("start.bat");
+assert(startBat.indexOf("bridge.py") < startBat.indexOf("run_exe") ||
+  startBat.includes("Python"), "start.bat prefers bridge.py over old exe");
+for (const f of ["os_policy.py", "os_mcp.py", "tests/test-os-control.py"]) {
+  assert(fs.existsSync(path.join(root, f)), `${f} shipped`);
+}
+const arch = read("ARSITEKTUR-OPENCLAW-LEVEL.md");
+assert(arch.includes("lokal-tab") || arch.includes("Lokal-Tab"), "architecture local-tab");
+assert(arch.includes("a35f273"), "architecture cites studied OpenClaw commit");
 
 console.log("test-muse-provider: all assertions passed");

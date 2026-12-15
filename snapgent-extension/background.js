@@ -30,7 +30,7 @@ let currentUrlIndex = 0;
 const PROVIDER_URLS = ["https://www.meta.ai/*", "https://meta.ai/*", "https://muse.ai/*", "https://www.muse.ai/*"];
 
 const RECONNECT_MIN = 1000;
-const RECONNECT_MAX = 5000;
+const RECONNECT_MAX = 15000; // backoff cap; jitter added per attempt (scheduleReconnect)
 const HEARTBEAT_MS = 10000;
 // If no message (incl. pong) arrives within this window while we believe we're
 // connected, the socket is half-open: force a reconnect instead of letting
@@ -60,7 +60,7 @@ const FAST_TIMEOUT = 6000;
 // waiting two minutes just to learn the bridge is offline.
 const FAST_TYPES = new Set([
   "ping", "studio_status", "list_mcp_servers", "get_servers",
-  "list_tools", "get_tools", "capabilities",
+  "list_tools", "get_tools", "capabilities", "get_os_config",
 ]);
 // How long to wait for a socket that is not open before declaring it offline.
 // The reconnect ceiling is 2s and connecting to a LOCAL socket takes a few ms,
@@ -84,6 +84,29 @@ let ws = null;
 let connected = false;
 let reconnectDelay = RECONNECT_MIN;
 let reconnectTimer = null;
+let reconnecting = false;   // a reconnect attempt is scheduled / in flight
+let reconnectInMs = 0;      // scheduled delay of the next attempt (stable, dedupe-safe)
+// Local-OS control state reported by the bridge ({paused,enabled,screenshot,
+// input,rootsCount,tools}); null = old bridge / not connected.
+let osStatus = null;
+// Auto-start setting (chrome.storage.local "zsAutoStart", default ON). The
+// popup writes it; storage.onChanged below keeps this copy + status in sync.
+let autoStart = true;
+try {
+  chrome.storage.local.get("zsAutoStart", (r) => {
+    autoStart = !r || r.zsAutoStart !== false;
+    broadcastStatus();
+  });
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes.zsAutoStart) {
+      autoStart = changes.zsAutoStart.newValue !== false;
+      broadcastStatus();
+    }
+  });
+} catch {}
+// Pending OS approvals from the bridge, keyed by approval id. Only the
+// extension UI (bar/popup) may decide them - never page postMessage.
+const pendingApprovals = new Map(); // id -> {approval, timer}
 let heartbeatTimer = null;
 let lastMessageAt = 0; // timestamp of the last frame received from the bridge
 let nextId = 1;
@@ -219,7 +242,7 @@ async function initHttpServer(serverId, config) {
     const result = await httpMcpRequest(serverId, "initialize", {
       protocolVersion: "2024-11-05",
       capabilities: {},
-      clientInfo: { name: "nexusagent-ext", version: "4.3.0" },
+      clientInfo: { name: "nexusagent-ext", version: "4.4.0" },
     }, 10000);
     if (result && result.protocolVersion) {
       httpServers[serverId].protocolVersion = result.protocolVersion;
@@ -291,11 +314,18 @@ function log(...a) {
 }
 
 // ── WebSocket lifecycle ─────────────────────────────────────────────────
-function connect() {
+function connect(force) {
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
     return;
   }
+  // A scheduled backoff attempt is already coming: routine status polls must
+  // not preempt it (that would defeat the backoff every 5s). Real demand
+  // (tool call, manual Reconnect, alarm after worker suspension) forces.
+  if (reconnectTimer && !force) return;
   clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  reconnecting = true;
+  reconnectInMs = 0;
   const targetUrl = URLS[currentUrlIndex % URLS.length];
   try {
     ws = new WebSocket(targetUrl);
@@ -308,6 +338,8 @@ function connect() {
 
   ws.onopen = () => {
     connected = true;
+    reconnecting = false;
+    reconnectInMs = 0;
     reconnectDelay = RECONNECT_MIN;
     lastMessageAt = Date.now();
     log("connected to bridge at " + targetUrl);
@@ -334,11 +366,14 @@ function connect() {
     studioProc = null;
     serversCache = [];
     bridgeVersion = null;
+    osStatus = null;
     stopHeartbeat();
     failAllPending("bridge connection closed");
-    broadcastStatus();
+    // Approvals die with the socket: the bridge expires them on its side, so
+    // clear the cards instead of letting the user approve into the void.
+    clearApprovals();
     currentUrlIndex++;
-    scheduleReconnect();
+    scheduleReconnect(); // also broadcasts the new status
   };
 
   ws.onerror = (e) => {
@@ -349,9 +384,31 @@ function connect() {
 
 function scheduleReconnect() {
   clearTimeout(reconnectTimer);
-  reconnectTimer = setTimeout(connect, reconnectDelay);
+  // Exponential backoff with +-25% jitter so several tabs/workers waking at
+  // once do not hammer the bridge in lockstep.
+  const delay = Math.round(reconnectDelay * (0.75 + Math.random() * 0.5));
+  reconnecting = true;
+  reconnectInMs = delay;
+  reconnectTimer = setTimeout(() => { reconnectTimer = null; connect(true); }, delay);
   reconnectDelay = Math.min(reconnectDelay * 1.7, RECONNECT_MAX);
+  broadcastStatus();
 }
+
+// MV3 workers get suspended and setTimeout dies with them; a 1-minute alarm
+// is the wake-up that retries connect() even with no tab activity. This is
+// the only use of the "alarms" permission.
+function ensureWakeAlarm() {
+  try {
+    if (chrome.alarms) chrome.alarms.create("zs-bridge-wake", { periodInMinutes: 1 });
+  } catch {}
+}
+try {
+  if (chrome.alarms && chrome.alarms.onAlarm) {
+    chrome.alarms.onAlarm.addListener((alarm) => {
+      if (alarm && alarm.name === "zs-bridge-wake" && !connected) connect();
+    });
+  }
+} catch {}
 
 function startHeartbeat() {
   stopHeartbeat();
@@ -410,7 +467,7 @@ function stopHeartbeat() {
 function waitForConnection(timeout = 8000) {
   return new Promise((resolve) => {
     if (connected && ws && ws.readyState === WebSocket.OPEN) return resolve(true);
-    connect(); // nudge a (re)connection - important after a worker wake-up
+    connect(true); // nudge a (re)connection - important after a worker wake-up
     const t0 = Date.now();
     const iv = setInterval(() => {
       if (connected && ws && ws.readyState === WebSocket.OPEN) {
@@ -499,7 +556,17 @@ async function refreshStudioStatus() {
   }
 }
 
+function sanitizeOs(os) {
+  if (!os || typeof os !== "object") return null;
+  return {
+    paused: !!os.paused, enabled: os.enabled !== false,
+    screenshot: !!os.screenshot, input: !!os.input,
+    rootsCount: Number(os.rootsCount) || 0, tools: Number(os.tools) || 0,
+  };
+}
+
 function handleBridgeMessage(msg) {
+  if (msg.os && typeof msg.os === "object") osStatus = sanitizeOs(msg.os);
   if ("studio" in msg && (typeof msg.studio === "boolean" || msg.studio === null)) {
     studioConnected = msg.studio;
   }
@@ -559,6 +626,88 @@ function handleBridgeMessage(msg) {
     resolvePending(msg.id, { ok: false, error: msg.error });
     return;
   }
+  if (msg.type === "approval_request" && msg.approval) {
+    addApproval(msg.approval);
+    return;
+  }
+  if (msg.type === "approval_decision_result") {
+    resolvePending(msg.id, { ok: msg.ok !== false, error: msg.error || null });
+    return;
+  }
+  if (msg.type === "approval_cancelled" || msg.type === "approval_expired") {
+    removeApproval(msg.approval_id || (msg.approval && msg.approval.id));
+    return;
+  }
+  // Generic reply (get_os_config / set_os_config / set_os_paused / audit_tail
+  // and anything newer): resolve whoever is waiting on this id.
+  if (msg.id != null && pending.has(msg.id)) {
+    resolvePending(msg.id, { ...msg, ok: msg.ok !== false });
+  }
+}
+
+// ── OS approvals ─────────────────────────────────────────────────────────
+function approvalsList() {
+  return [...pendingApprovals.values()].map((e) => e.approval);
+}
+let lastApprovalsJson = "[]";
+function broadcastApprovals() {
+  const approvals = approvalsList();
+  const json = JSON.stringify(approvals);
+  if (json === lastApprovalsJson) return; // only on change
+  lastApprovalsJson = json;
+  const frame = { type: "zs-approvals", approvals };
+  try { chrome.runtime.sendMessage(frame).catch(() => {}); } catch {}
+  try {
+    if (chrome.tabs && chrome.tabs.query) {
+      chrome.tabs.query({ url: PROVIDER_URLS }, (tabs) => {
+        if (!tabs || (chrome.runtime && chrome.runtime.lastError)) return;
+        for (const t of tabs) {
+          try { chrome.tabs.sendMessage(t.id, frame).catch(() => {}); } catch {}
+        }
+      });
+    }
+  } catch {}
+}
+function addApproval(raw) {
+  if (!raw || typeof raw.id !== "string" || !raw.id || typeof raw.tool !== "string") return;
+  // Whitelist fields: never relay arbitrary bridge payload into the UI.
+  const approval = {
+    id: raw.id, tool: raw.tool, server: "os",
+    tier: (typeof raw.tier === "number" || typeof raw.tier === "string") ? raw.tier : "sensitive",
+    summary: typeof raw.summary === "string" ? raw.summary : raw.tool,
+    detail: typeof raw.detail === "string" ? raw.detail : "",
+    pattern: typeof raw.pattern === "string" ? raw.pattern : "",
+    // Destructive actions never get an "always" option, whatever the bridge says.
+    allowAlways: !!raw.allowAlways && raw.tier !== "destructive" && raw.tier !== 3,
+    expiresAt: raw.expiresAt != null ? raw.expiresAt : null,
+  };
+  const old = pendingApprovals.get(approval.id);
+  if (old) clearTimeout(old.timer);
+  const expMs = typeof approval.expiresAt === "number" ? approval.expiresAt
+    : approval.expiresAt ? Date.parse(approval.expiresAt) : NaN;
+  // Local cleanup mirrors the bridge expiry (default 2 min if unstated) so a
+  // card can never outlive the decision window it advertises.
+  const ttl = Number.isFinite(expMs) ? expMs - Date.now() : 120000;
+  const timer = setTimeout(() => removeApproval(approval.id),
+    Math.max(0, Math.min(ttl, 600000)));
+  pendingApprovals.set(approval.id, { approval, timer });
+  broadcastApprovals();
+  broadcastStatus(); // pending count changed
+}
+function removeApproval(id) {
+  const entry = id && pendingApprovals.get(id);
+  if (!entry) return false;
+  clearTimeout(entry.timer);
+  pendingApprovals.delete(id);
+  broadcastApprovals();
+  broadcastStatus();
+  return true;
+}
+function clearApprovals() {
+  if (!pendingApprovals.size) return;
+  for (const e of pendingApprovals.values()) clearTimeout(e.timer);
+  pendingApprovals.clear();
+  broadcastApprovals();
 }
 
 function resolvePending(id, value) {
@@ -585,7 +734,9 @@ function statusObj() {
   // Merge bridge servers + HTTP servers
   const allServers = [...(serversCache || []), ...getHttpServersStatus()];
   const allTools = toolsCache.length + getHttpTools().length;
-  return { type: "zs-status", connected, mcpAlive, bridgeVersion, studio: studioConnected, studioApp, studioProc, tools: allTools, servers: allServers };
+  return { type: "zs-status", connected, mcpAlive, bridgeVersion, studio: studioConnected, studioApp, studioProc, tools: allTools, servers: allServers,
+    reconnecting: !connected && reconnecting, reconnectInMs: connected ? 0 : reconnectInMs,
+    os: osStatus, approvals: pendingApprovals.size, autoStart };
 }
 
 let lastBroadcastJson = "";
@@ -757,9 +908,67 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           tools: ok ? httpServers[msg.server_id].tools.length : 0 });
         break;
       }
+      case "approval_decision": {
+        // Only extension pages/content scripts reach this listener; page
+        // postMessage never does, so a website cannot approve its own action.
+        const decision = msg.decision;
+        if (!["once", "always", "deny"].includes(decision)) {
+          sendResponse({ ok: false, error: "invalid decision" });
+          break;
+        }
+        const entry = pendingApprovals.get(msg.approval_id);
+        if (!entry) {
+          sendResponse({ ok: false, error: "approval unknown or expired" });
+          break;
+        }
+        if (decision === "always" && !entry.approval.allowAlways) {
+          sendResponse({ ok: false, error: "always not allowed for this approval" });
+          break;
+        }
+        // Remove BEFORE forwarding: a double click / second tab cannot decide twice.
+        removeApproval(msg.approval_id);
+        const r = await send(
+          { type: "approval_decision", approval_id: msg.approval_id, decision }, 10000);
+        sendResponse(r);
+        break;
+      }
+      case "get_approvals":
+        // Late-joining tab/popup: broadcasts only fire on change.
+        sendResponse({ ok: true, approvals: approvalsList() });
+        break;
+      case "set_os_paused": {
+        const r = await send({ type: "set_os_paused", paused: !!msg.paused }, 15000);
+        if (r && r.ok && osStatus) { osStatus = { ...osStatus, paused: !!msg.paused }; broadcastStatus(); }
+        sendResponse(r);
+        break;
+      }
+      case "get_os_config": {
+        const r = await send({ type: "get_os_config" }, 10000);
+        sendResponse(r);
+        break;
+      }
+      case "set_os_config": {
+        const config = (msg.config && typeof msg.config === "object" && !Array.isArray(msg.config))
+          ? msg.config : {};
+        const r = await send({ type: "set_os_config", config }, 15000);
+        sendResponse(r);
+        break;
+      }
+      case "revoke_always_pattern": {
+        const r = await send({ type: "revoke_always_pattern",
+          pattern: typeof msg.pattern === "string" ? msg.pattern : "" }, 15000);
+        sendResponse(r);
+        break;
+      }
+      case "audit_tail": {
+        const limit = Math.max(1, Math.min(50, Number(msg.limit) || 5));
+        const r = await send({ type: "audit_tail", limit }, 15000);
+        sendResponse(r);
+        break;
+      }
       case "reconnect":
         reconnectDelay = RECONNECT_MIN;
-        connect();
+        connect(true);
         initAllHttpServers();
         sendResponse({ ok: true });
         break;
@@ -771,8 +980,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 });
 
 // Wake/keepalive hooks.
-chrome.runtime.onStartup.addListener(() => { connect(); initAllHttpServers(); });
-chrome.runtime.onInstalled.addListener(() => { connect(); initAllHttpServers(); });
+chrome.runtime.onStartup.addListener(() => { ensureWakeAlarm(); connect(); initAllHttpServers(); });
+chrome.runtime.onInstalled.addListener(() => { ensureWakeAlarm(); connect(); initAllHttpServers(); });
 
+ensureWakeAlarm();
 connect();
 initAllHttpServers();

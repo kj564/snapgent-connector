@@ -354,3 +354,14 @@ GPL-3.0-or-later
   `bridge.py` (Roblox status probe + security patches) only runs when
   `bridge.exe` is absent/renamed and Python 3 is installed.
 - Indonesian install guide: see `PANDUAN-IMI.md`.
+
+## v4.4.0 — OpenClaw-level local OS control via tab (2026-12-15)
+
+Fully local, no relay/daemon/Cloudflare/Tailscale: tab muse.ai/meta.ai +
+NexusAgent extension + `bridge.py` on 127.0.0.1. Auto-start on empty chat,
+MV3 reconnect hardening, and a new stdlib-only `os_mcp.py` server (18
+`os_*` tools: system/processes/apps/clipboard/screenshot/files/shell/
+input) gated by tiered approval in the bridge (`os_policy.py`), a
+hash-chained audit log, opt-in screenshot/input (default off), and a
+Pause kill switch in the popup. Destructive/sensitive actions are never
+auto-approved. See `ARSITEKTUR-OPENCLAW-LEVEL.md` and `PANDUAN-IMI.md`.

@@ -26,8 +26,10 @@ function render(s) {
   document.getElementById("ver").textContent =
     `ext v${extVer}` + (s.bridgeVersion ? ` · bridge v${s.bridgeVersion}` : "");
 
-  setTile("bridge", s.connected ? "ok" : "bad",
-    s.connected ? `${s.tools || 0} tools total` : "offline — jalankan start.bat");
+  setTile("bridge", s.connected ? "ok" : s.reconnecting ? "warn" : "bad",
+    s.connected ? `${s.tools || 0} tools total`
+      : s.reconnecting && (s.reconnectInMs || 0) <= 6000 ? "menyambung ulang…"
+      : "mati — jalankan start.bat");
   const vscode = byId.vscode;
   setTile("vscode", vscode && vscode.alive ? "ok" : s.connected ? "warn" : "bad",
     vscode && vscode.alive ? `${vscode.tools} tools`
@@ -45,6 +47,7 @@ function render(s) {
       : github ? "belum connect — klik Test di bawah"
       : "belum ditambah — + Tambah → GitHub");
 
+  renderOs(s);
   const hint = document.getElementById("state-hint");
   hint.textContent = !s.connected
     ? "Bridge offline: VS Code/Roblox tidak bisa dipakai. GitHub MCP tetap bisa connect tanpa bridge."
@@ -67,7 +70,7 @@ function render(s) {
             ${!x.alive && x.error ? `<div class="conn-err">${escapeHtml(x.error)}</div>` : ""}
           </span>
           ${x.http ? `<button class="conn-test" data-test="${escapeHtml(x.id)}" title="Test / reconnect server ini">Test</button>` : ""}
-          <button class="conn-remove" data-id="${escapeHtml(x.id)}" title="Hapus">✕</button>
+          ${x.id === "vscode" || x.id === "os" ? "" : `<button class="conn-remove" data-id="${escapeHtml(x.id)}" title="Hapus">✕</button>`}
         </div>
       `).join("");
       connList.querySelectorAll(".conn-test").forEach((btn) => {
@@ -96,6 +99,274 @@ function render(s) {
 function refresh() {
   chrome.runtime.sendMessage({ type: "status" }, (s) => s && render(s));
 }
+
+// ── Kendali OS lokal + approval + audit (v4.4.0) ─────────────────────────
+let lastStatus = null;
+let osConfig = null;        // last get_os_config result (null = not loaded)
+let osConfigLoading = false;
+let rootsDirty = false;
+let approvals = [];
+const decidedApprovals = new Set();
+let apprTimer = null;
+const $ = (id) => document.getElementById(id);
+const sendBg = (msg) => new Promise((resolve) => {
+  try {
+    chrome.runtime.sendMessage(msg, (r) => resolve(
+      chrome.runtime.lastError ? { ok: false, error: chrome.runtime.lastError.message } : r));
+  } catch (e) { resolve({ ok: false, error: String(e && e.message || e) }); }
+});
+function osMsg(text, ok) {
+  const el = $("os-msg");
+  el.textContent = text || "";
+  el.style.color = ok ? "var(--ok)" : "var(--bad)";
+}
+function renderOs(s) {
+  lastStatus = s;
+  const os = s.os || null;
+  const auto = $("auto-start");
+  if (typeof s.autoStart === "boolean" && document.activeElement !== auto) auto.checked = s.autoStart;
+  const statusEl = $("os-status");
+  const pauseBtn = $("os-pause");
+  const cfgReady = !!(s.connected && os && os.enabled && osConfig);
+  if (!s.connected) {
+    statusEl.textContent = s.reconnecting && (s.reconnectInMs || 0) <= 6000
+      ? "Bridge menyambung ulang… kontrol OS nonaktif sementara."
+      : "Bridge mati — jalankan start.bat. Kontrol OS nonaktif.";
+    osConfig = null;
+  } else if (!os) {
+    statusEl.textContent = "Bridge terhubung, tapi kendali OS belum tersedia (bridge lama?).";
+  } else if (!os.enabled) {
+    statusEl.textContent = "Kendali OS nonaktif di bridge.";
+  } else {
+    statusEl.textContent = (os.paused
+      ? "Dijeda — kill switch aktif, agent tidak bisa memakai OS."
+      : "Aktif — aksi sensitif tetap minta persetujuanmu.")
+      + ` ${os.tools || 0} tools · ${os.rootsCount || 0} folder diizinkan.`;
+    if (!osConfig && !osConfigLoading) loadOsConfig();
+  }
+  pauseBtn.disabled = !(s.connected && os && os.enabled);
+  pauseBtn.textContent = os && os.paused ? "▶ Lanjutkan kendali OS" : "⏸ Pause kendali OS";
+  pauseBtn.classList.toggle("paused", !!(os && os.paused));
+  for (const id of ["os-screenshot", "os-input", "os-roots", "os-roots-save"]) $(id).disabled = !cfgReady;
+  if (cfgReady) {
+    if (document.activeElement !== $("os-screenshot")) $("os-screenshot").checked = !!osConfig.screenshot;
+    if (document.activeElement !== $("os-input")) $("os-input").checked = !!osConfig.input;
+    if (!rootsDirty && document.activeElement !== $("os-roots"))
+      $("os-roots").value = (osConfig.roots || []).join("\n");
+  }
+}
+
+function renderAlways() {
+  const box = $("os-always");
+  box.textContent = "";
+  const list = (osConfig && osConfig.alwaysAllow) || [];
+  if (!list.length) return;
+  const label = document.createElement("label");
+  label.className = "os-label";
+  label.textContent = "Selalu diizinkan (pola approval)";
+  box.appendChild(label);
+  for (const pattern of list) {
+    const row = document.createElement("div");
+    row.className = "always-row";
+    const text = document.createElement("span");
+    text.textContent = pattern;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = "Cabut";
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      const r = await sendBg({ type: "revoke_always_pattern", pattern });
+      if (r && r.ok !== false) {
+        if (osConfig) osConfig.alwaysAllow = list.filter((x) => x !== pattern);
+        renderAlways();
+        osMsg("Pola dicabut: " + pattern, true);
+      } else {
+        btn.disabled = false;
+        osMsg("Gagal mencabut pola: " + ((r && r.error) || "bridge tidak menjawab"), false);
+      }
+    });
+    row.appendChild(text);
+    row.appendChild(btn);
+    box.appendChild(row);
+  }
+}
+async function loadOsConfig() {
+  osConfigLoading = true;
+  const r = await sendBg({ type: "get_os_config" });
+  osConfigLoading = false;
+  const cfg = r && (r.config || r.os_config || r.osConfig);
+  if (r && r.ok !== false && cfg && typeof cfg === "object") {
+    osConfig = {
+      screenshot: !!cfg.screenshot, input: !!cfg.input,
+      roots: Array.isArray(cfg.roots) ? cfg.roots.filter((x) => typeof x === "string") : [],
+      alwaysAllow: Array.isArray(cfg.alwaysAllow) ? cfg.alwaysAllow.filter((x) => typeof x === "string") : [],
+    };
+    renderAlways();
+    rootsDirty = false;
+    if (lastStatus) renderOs(lastStatus);
+  } else if (lastStatus && lastStatus.connected) {
+    osMsg("Config OS belum bisa dimuat: " + ((r && r.error) || "bridge tidak menjawab"), false);
+  }
+}
+async function saveOsConfig(patch, doneText) {
+  // Send the full known config so a replace-style bridge cannot drop fields.
+  const config = { ...(osConfig || {}), ...patch };
+  const r = await sendBg({ type: "set_os_config", config });
+  if (r && r.ok !== false) {
+    osConfig = { screenshot: !!config.screenshot, input: !!config.input, roots: config.roots || [],
+      alwaysAllow: (osConfig && osConfig.alwaysAllow) || [] };
+    rootsDirty = false;
+    osMsg(doneText, true);
+    refresh();
+  } else {
+    osMsg("Gagal menyimpan: " + ((r && r.error) || "bridge tidak menjawab"), false);
+    if (lastStatus) renderOs(lastStatus); // revert toggles to known state
+  }
+}
+$("auto-start").addEventListener("change", (e) => {
+  chrome.storage.local.set({ zsAutoStart: e.target.checked });
+});
+try {
+  chrome.storage.local.get("zsAutoStart", (r) => {
+    $("auto-start").checked = !r || r.zsAutoStart !== false;
+  });
+} catch {}
+$("os-pause").addEventListener("click", async (e) => {
+  const paused = !(lastStatus && lastStatus.os && lastStatus.os.paused);
+  e.target.disabled = true;
+  const r = await sendBg({ type: "set_os_paused", paused });
+  if (!r || r.ok === false) osMsg("Gagal: " + ((r && r.error) || "bridge tidak menjawab"), false);
+  else osMsg(paused ? "Kendali OS dijeda." : "Kendali OS dilanjutkan.", true);
+  refresh();
+});
+$("os-screenshot").addEventListener("change", (e) =>
+  saveOsConfig({ screenshot: e.target.checked }, e.target.checked ? "Screenshot diizinkan." : "Screenshot dimatikan."));
+$("os-input").addEventListener("change", (e) =>
+  saveOsConfig({ input: e.target.checked }, e.target.checked ? "Input klik/ketik diizinkan." : "Input klik/ketik dimatikan."));
+$("os-roots").addEventListener("input", () => { rootsDirty = true; });
+$("os-roots-save").addEventListener("click", () => {
+  const roots = $("os-roots").value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+  saveOsConfig({ roots }, roots.length ? `${roots.length} folder disimpan.` : "Daftar folder dikosongkan.");
+});
+
+// Approval queue: one card at a time, summary persis dari bridge (textContent).
+function renderApprovals() {
+  const sec = $("approvals");
+  const card = $("appr-card");
+  const now = Date.now();
+  approvals = approvals.filter((a) => {
+    const exp = typeof a.expiresAt === "number" ? a.expiresAt
+      : a.expiresAt ? Date.parse(a.expiresAt) : NaN;
+    return !decidedApprovals.has(a.id) && (!Number.isFinite(exp) || exp > now);
+  });
+  const head = approvals[0];
+  clearInterval(apprTimer); apprTimer = null;
+  if (!head) { sec.hidden = true; card.textContent = ""; return; }
+  sec.hidden = false;
+  card.textContent = "";
+  const wrap = document.createElement("div");
+  wrap.className = "appr-card";
+  const mk = (tag, cls, text) => {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (text != null) el.textContent = text;
+    return el;
+  };
+  const headRow = mk("div", "appr-head");
+  headRow.appendChild(mk("span", "appr-title", "Agent minta izin"));
+  headRow.appendChild(mk("span",
+    "appr-tier" + ((head.tier === "destructive" || head.tier === 3) ? " appr-tier-destructive" : ""),
+    typeof head.tier === "number" ? `Tier ${head.tier}` : String(head.tier || "sensitive")));
+  if (approvals.length > 1)
+    headRow.appendChild(mk("span", "appr-queue", `+${approvals.length - 1} menunggu`));
+  wrap.appendChild(headRow);
+  wrap.appendChild(mk("div", "appr-tool", head.tool));
+  wrap.appendChild(mk("div", "appr-summary", head.summary || head.tool));
+  if (head.detail && head.detail !== head.summary)
+    wrap.appendChild(mk("div", "appr-detail", head.detail));
+  if (head.allowAlways && head.pattern)
+    wrap.appendChild(mk("div", "appr-pattern", "Pola: " + head.pattern));
+  const meta = mk("div", "appr-meta", "");
+  wrap.appendChild(meta);
+  const acts = mk("div", "appr-acts");
+  const decide = (decision, btn) => {
+    if (decidedApprovals.has(head.id)) return;
+    decidedApprovals.add(head.id);
+    for (const b of acts.querySelectorAll("button")) b.disabled = true;
+    btn.textContent = "Mengirim…";
+    sendBg({ type: "approval_decision", approval_id: head.id, decision });
+    approvals = approvals.filter((a) => a.id !== head.id);
+    renderApprovals();
+  };
+  const once = mk("button", "appr-once", "Izinkan sekali");
+  once.type = "button";
+  once.addEventListener("click", () => decide("once", once));
+  acts.appendChild(once);
+  if (head.allowAlways && head.tier !== "destructive" && head.tier !== 3) {
+    const always = mk("button", "", "Selalu untuk pola ini");
+    always.type = "button";
+    always.addEventListener("click", () => decide("always", always));
+    acts.appendChild(always);
+  }
+  const deny = mk("button", "appr-deny", "Tolak");
+  deny.type = "button";
+  deny.addEventListener("click", () => decide("deny", deny));
+  acts.appendChild(deny);
+  wrap.appendChild(acts);
+  card.appendChild(wrap);
+  const tick = () => {
+    const exp = typeof head.expiresAt === "number" ? head.expiresAt
+      : head.expiresAt ? Date.parse(head.expiresAt) : NaN;
+    if (!Number.isFinite(exp)) { meta.textContent = ""; return; }
+    const left = Math.max(0, Math.ceil((exp - Date.now()) / 1000));
+    meta.textContent = `Kedaluwarsa dalam ${left} dtk`;
+    if (left <= 0) renderApprovals();
+  };
+  tick();
+  apprTimer = setInterval(tick, 500);
+}
+function setApprovals(list) {
+  approvals = Array.isArray(list) ? list.filter((a) => a && a.id && a.tool) : [];
+  renderApprovals();
+}
+
+// Audit terakhir (5 entri) di Lanjutan; dimuat saat dibuka, bukan polling.
+async function loadAudit() {
+  const head = $("audit-head");
+  const list = $("audit-list");
+  if (!lastStatus || !lastStatus.connected) {
+    head.textContent = "Audit OS terakhir — bridge mati, jalankan start.bat";
+    list.textContent = "";
+    return;
+  }
+  head.textContent = "Audit OS terakhir — memuat…";
+  const r = await sendBg({ type: "audit_tail", limit: 5 });
+  const entries = (r && (r.entries || r.audit || r.tail)) || null;
+  if (!r || r.ok === false || !Array.isArray(entries)) {
+    head.textContent = "Audit OS terakhir — belum tersedia" +
+      (r && r.error ? `: ${r.error}` : "");
+    list.textContent = "";
+    return;
+  }
+  const chainOk = r.chainOk != null ? r.chainOk : r.chain_ok;
+  head.textContent = "Audit OS terakhir" +
+    (chainOk === true ? " · rantai audit utuh ✓" : chainOk === false ? " · rantai audit RUSAK ⚠" : "");
+  list.innerHTML = entries.slice(-5).map((e) => {
+    const whenRaw = e.ts || e.time || e.at || e.timestamp;
+    const when = whenRaw ? new Date(whenRaw) : null;
+    const whenText = when && !Number.isNaN(when.getTime())
+      ? when.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" }) : "";
+    const what = e.tool || e.action || e.event || "os";
+    const verdict = (e.decision || e.result || e.status || "") +
+      (typeof e.ok === "boolean" ? (e.ok ? " ✓" : " ✗") : "") +
+      (typeof e.tier === "number" ? ` · tier ${e.tier}` : "");
+    const summary = String(e.summary || e.detail || "").slice(0, 140);
+    return `<div class="audit-row">${whenText ? escapeHtml(whenText) + " · " : ""}` +
+      `<b>${escapeHtml(what)}</b>${verdict ? " · " + escapeHtml(verdict) : ""}` +
+      `${summary ? `<br>${escapeHtml(summary)}` : ""}</div>`;
+  }).join("") || '<div class="audit-row">Belum ada entri audit.</div>';
+}
+$("advanced").addEventListener("toggle", (e) => { if (e.target.open) loadAudit(); });
 
 document.getElementById("reconnect").addEventListener("click", () => {
   chrome.runtime.sendMessage({ type: "reconnect" }, () => setTimeout(refresh, 600));
@@ -264,6 +535,8 @@ document.getElementById("conn-add-submit").addEventListener("click", async () =>
 
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg && msg.type === "zs-status") render(msg);
+  if (msg && msg.type === "zs-approvals") setApprovals(msg.approvals || []);
 });
 refresh();
+sendBg({ type: "get_approvals" }).then((r) => { if (r && r.ok) setApprovals(r.approvals || []); });
 setInterval(refresh, 10000); // push (zs-status) is primary; this is fallback

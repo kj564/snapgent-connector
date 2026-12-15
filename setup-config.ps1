@@ -6,11 +6,16 @@ param(
 $ErrorActionPreference = "Stop"
 
 function Resolve-Launcher {
-    param([string]$Name)
-    # 1. Prefer .exe (works without Python, original behavior)
-    $exe = Join-Path $PSScriptRoot "$Name.exe"
-    if (Test-Path -LiteralPath $exe -PathType Leaf) {
-        return [pscustomobject]@{ Command = $exe; Args = @() }
+    param([string]$Name, [switch]$PythonOnly)
+    # 1. Prefer .exe (works without Python, original behavior) - except for
+    # PythonOnly targets: a stale os_mcp.exe from an old release would not
+    # enforce the current OS policy/approval gate, so OS control only ever
+    # runs the .py next to this script.
+    if (-not $PythonOnly) {
+        $exe = Join-Path $PSScriptRoot "$Name.exe"
+        if (Test-Path -LiteralPath $exe -PathType Leaf) {
+            return [pscustomobject]@{ Command = $exe; Args = @() }
+        }
     }
     # 2. Fall back to .py via Python (security-patched versions)
     $script = Join-Path $PSScriptRoot "$Name.py"
@@ -56,11 +61,15 @@ else {
 
 $targets = @(
     @{ Id = "vscode"; Name = "vscode_mcp"; Required = $true },
-    @{ Id = "memory"; Name = "memory_mcp"; Required = $false }
+    @{ Id = "memory"; Name = "memory_mcp"; Required = $false },
+    # OS control (v4.4.0): optional but on by default when os_mcp.py + Python
+    # are present. PythonOnly so a stale os_mcp.exe can never bypass the
+    # policy/approval gate in bridge.py + os_policy.py.
+    @{ Id = "os"; Name = "os_mcp"; Required = $false; PythonOnly = $true }
 )
 
 foreach ($target in $targets) {
-    $launcher = Resolve-Launcher -Name $target.Name
+    $launcher = Resolve-Launcher -Name $target.Name -PythonOnly:([bool]$target.PythonOnly)
     $existing = $configuration.mcpServers.PSObject.Properties[$target.Id]
 
     if (-not $launcher) {
@@ -154,8 +163,35 @@ catch {
     Write-Host "roblox MCP detection skipped: $($_.Exception.Message)"
 }
 
+# --- OS control defaults (v4.4.0) ---------------------------------------------
+# Created ONLY when osControl is absent: an existing block is the user's own
+# policy and is preserved exactly. Defaults are conservative - file access is
+# rooted at Documents + Downloads, only two read-only git commands are
+# pre-allowed, screenshot and synthetic input are OFF, and everything riskier
+# goes through the extension approval prompt (approvalTimeoutSec).
+if (-not $configuration.PSObject.Properties["osControl"]) {
+    $roots = @()
+    $documents = [Environment]::GetFolderPath("MyDocuments")
+    if ($documents) { $roots += $documents }
+    if ($env:USERPROFILE) { $roots += (Join-Path $env:USERPROFILE "Downloads") }
+    $roots = @($roots | Select-Object -Unique)
+    $osControl = [pscustomobject]@{
+        enabled            = $true
+        roots              = @($roots)
+        shellAllow         = @("git status", "git diff")
+        appAllow           = @("notepad", "explorer", "code")
+        screenshot         = $false
+        input              = $false
+        approvalTimeoutSec = 120
+        alwaysAllow        = @()
+    }
+    $configuration | Add-Member -MemberType NoteProperty -Name osControl -Value $osControl
+    Write-Host "osControl defaults created (roots: $($roots -join '; '); screenshot/input off; approval required for risky actions)."
+}
+
 $json = ConvertTo-Json -InputObject $configuration -Depth 20
 $utf8WithoutBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText($ConfigPath, "$json`n", $utf8WithoutBom)
 
 Write-Host "Open a project in VS Code (default target), or open a place in Roblox Studio and pick the Roblox Studio target in the chat bar."
+Write-Host "Kendali OS (target 'os') berjalan sepenuhnya lokal lewat tab extension: aksi berisiko wajib persetujuan Anda (approval) di extension, screenshot/input mati secara default, dan semua keputusan tercatat di logs\audit.jsonl."

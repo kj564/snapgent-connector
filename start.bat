@@ -36,12 +36,13 @@ REM Leave empty (or comment out) to allow any extension origin.
 REM set "ZS_BRIDGE_EXTENSION_IDS="
 
 REM ── Run the bridge ────────────────────────────────────────────────────────
-REM Prefer bridge.exe (no Python needed, works out of the box).
-REM Fall back to python bridge.py (has security patches: host guard, CORS,
-REM add_server disabled, extension ID lock). Delete bridge.exe to force Python.
-if exist "%~dp0bridge.exe" goto run_exe
+REM Prefer Python bridge.py (v4.4.0: kendali OS + approval gate + audit log).
+REM bridge.exe is an OLD build without the latest security gate (REA audit):
+REM it is only a fallback when Python/bridge.py is unavailable, and OS
+REM control + approval are NOT available in that mode.
+if not exist "%~dp0bridge.py" goto exe_fallback
 
-REM ── Python fallback (security-patched bridge.py) ──────────────────────────
+REM ── Find Python (security-patched bridge.py) ───────────────────────────────
 REM Try py launcher first, then python (excluding Windows Store stub), then python3
 set "PYCMD="
 set "PYARGS="
@@ -72,7 +73,7 @@ if not errorlevel 1 (
     goto found_python
 )
 
-goto no_python
+goto exe_fallback
 
 :found_python
 echo   Using Python: !PYCMD! !PYARGS!
@@ -83,16 +84,27 @@ if errorlevel 1 (
 )
 
 echo.
-echo   NexusAgent bridge is running (Python mode - security patches active).
+echo   NexusAgent bridge is running (Python mode - kendali OS + approval aktif).
 echo   Keep this window open.
 echo.
 !PYCMD! !PYARGS! "%~dp0bridge.py"
 set "BRIDGE_EXIT=%errorlevel%"
 goto done
 
-:run_exe
+:exe_fallback
+if not exist "%~dp0bridge.exe" goto no_python
 echo.
-echo   NexusAgent bridge is running. Keep this window open.
+echo   ============================================================
+echo   PERINGATAN: Python/bridge.py tidak ditemukan.
+echo   Memakai bridge.exe LAMA sebagai fallback.
+echo   Kendali OS + approval TIDAK TERSEDIA di bridge.exe lama,
+echo   dan gate keamanan terbaru juga tidak ada di sana.
+echo   Install Python 3.8+ dari python.org, lalu jalankan lagi
+echo   start.bat untuk mode penuh yang aman.
+echo   ============================================================
+echo.
+echo   NexusAgent bridge is running (bridge.exe lama - mode terbatas).
+echo   Keep this window open.
 echo.
 "%~dp0bridge.exe"
 set "BRIDGE_EXIT=%errorlevel%"
@@ -100,17 +112,18 @@ goto done
 
 :no_python
 echo.
-echo   ERROR: bridge.exe not found and Python 3 was not found.
+echo   ERROR: Python 3 was not found and bridge.exe is not available.
 echo.
 echo   To fix:
-echo   1. Re-download the release (bridge.exe is included)
-echo   OR
-echo   2. Install Python 3.8+ from python.org (tick "Add to PATH")
-echo      Disable Store alias: Settings > Apps > Advanced app settings
-echo      > App execution aliases > turn OFF python.exe and python3.exe
+echo   1. Install Python 3.8+ from python.org (tick "Add to PATH")
+echo      Disable Store alias: Settings ^> Apps ^> Advanced app settings
+echo      ^> App execution aliases ^> turn OFF python.exe and python3.exe
+echo   2. Run start.bat again - bridge.py needs Python for kendali OS,
+echo      approval, and the latest security gate.
 echo.
 pause
 exit /b 1
+
 
 :done
 echo.

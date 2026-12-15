@@ -199,6 +199,41 @@
   function isMcpEnabled(id) {
     return mcpEnabled[id] !== false;
   }
+
+  // ── Auto-start (v4.4.0) ─────────────────────────────────────────────────
+  // Default ON (chrome.storage.local "zsAutoStart", toggled in the popup):
+  // a fresh/empty chat bootstraps itself once the bridge + target are ready,
+  // no Start click. One attempt per conversation; a chat that already has
+  // content is NEVER bootstrapped. maybeAutoStart() lives with the wiring.
+  let autoStart = true;
+  let autoStartLoaded = false;
+  const autoStartAttempted = new Set(); // conversationKeys already attempted
+  let freshAutoAttempted = false;       // fresh chats share a falsy key
+  function markAutoAttempted() {
+    const key = P.conversationKey();
+    if (key) autoStartAttempted.add(key); else freshAutoAttempted = true;
+  }
+  try {
+    chrome.storage.local.get("zsAutoStart", (r) => {
+      autoStart = !r || r.zsAutoStart !== false;
+      autoStartLoaded = true;
+      maybeAutoStart(true);
+    });
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== "local") return;
+      if (changes.zsAutoStart) {
+        autoStart = changes.zsAutoStart.newValue !== false;
+        autoStartLoaded = true;
+        if (autoStart) maybeAutoStart(true);
+        else if (typeof ui !== "undefined" && ui.updateStartGate) ui.updateStartGate();
+      }
+      if (changes[MCP_ENABLED_KEY] && changes[MCP_ENABLED_KEY].newValue) {
+        mcpEnabled = changes[MCP_ENABLED_KEY].newValue;
+        refreshActiveToolNames();
+        maybeAutoStart(true);
+      }
+    });
+  } catch {}
   function setMcpEnabled(id, on) {
     mcpEnabled = { ...mcpEnabled, [id]: !!on };
     try { chrome.storage.local.set({ [MCP_ENABLED_KEY]: mcpEnabled }); } catch {}
@@ -1036,9 +1071,22 @@
   // How long a fetched catalogue stays good enough to reuse without a round trip.
   const TOOLS_TTL_MS = 30000;
 
+  // Local-OS tools (server "os", names os_*) are ALWAYS available alongside
+  // the selected target - no target switch needed. Sensitive ones are gated
+  // by a user approval card (bridge -> background -> bar/popup).
+  const isOsToolName = (name) =>
+    typeof name === "string" && (name.startsWith("os_") || name.startsWith("os/os_"));
+  function osTools() {
+    if (!isMcpEnabled("os")) return [];
+    return A.toolList.filter((tool) => tool.server === "os");
+  }
   function activeTools() {
-    if (selectedTargetId === "none" || !isMcpEnabled(selectedTargetId)) return [];
-    return A.toolList.filter((tool) => (tool.server || "roblox") === selectedTargetId);
+    const base = (selectedTargetId === "none" || !isMcpEnabled(selectedTargetId))
+      ? []
+      : A.toolList.filter((tool) => (tool.server || "roblox") === selectedTargetId);
+    if (selectedTargetId === "os") return base;
+    const extra = osTools().filter((t) => !base.some((b) => b.name === t.name));
+    return extra.length ? [...base, ...extra] : base;
   }
 
   function refreshActiveToolNames() {
@@ -1082,7 +1130,9 @@
     // turn is a legitimate repeat and must run for real.
     const turnKeyForCache = typeof turn === "string" && turn ? turn : undefined;
     if (!name) return ZS.FEEDBACK.parseError("malformed");
-    if (selectedTargetId === "none") {
+    const osCall = isOsToolName(name);
+    const routeServer = osCall ? "os" : selectedTargetId;
+    if (selectedTargetId === "none" && !osCall) {
       return `ERROR: no MCP target is selected, so '${name}' was not run. Do NOT retry. Ask the user to select an MCP target in the NexusAgent bar first.`;
     }
     // SCROLL-AWAY RULE (final choke point): while the user is scrolling up
@@ -1173,19 +1223,21 @@
       // Isolation: the AI only ever sees the server selected in the dropdown (and only
       // if its toggle is on). Other servers, enabled or not, are invisible to it.
       const servers = ((A.bridge && A.bridge.servers) || [])
-        .filter((sv) => sv.id === selectedTargetId && isMcpEnabled(sv.id));
+        .filter((sv) => (sv.id === selectedTargetId || sv.id === "os") && isMcpEnabled(sv.id));
       const lines = servers.length
         ? servers.map((sv) => {
             const label = sv.id === "vscode"
               ? "VS Code"
-              : sv.id === "roblox" ? "Roblox Studio" : `${sv.id} (addon)`;
+              : sv.id === "roblox" ? "Roblox Studio"
+              : sv.id === "os" ? "Local OS control (os_* tools, sensitive actions need user approval)"
+              : `${sv.id} (addon)`;
             return `- ${sv.id}: ${label} - ${sv.alive ? `${sv.tools || 0} commands available` : "offline (no tools)"}`;
           })
         : ["- vscode: VS Code - unknown (bridge did not report server health)"];
       return (
         `Output of 'list_mcp_servers':\n` +
         `Connected MCP servers (${lines.length}):\n${lines.join("\n")}\n` +
-        `Use list_commands with a "server" param (one of the ids above) to see that server's exact commands. Without "server", list_commands defaults to "${selectedTargetId}".`
+        `Use list_commands with a "server" param (one of the ids above) to see that server's exact commands. Without "server", list_commands shows "${selectedTargetId}" plus the always-available os_* tools.`
       );
     }
     // Virtual command: list available commands with full details. Defaults to
@@ -1195,13 +1247,14 @@
       await ensureTools();
       const target = (selectedTargetId || "vscode").trim();
       const asked = typeof args.server === "string" ? args.server.trim() : "";
-      // Isolation: only the server selected in the dropdown can be listed. A request
-      // for any other server gets a generic refusal that does not reveal whether that
-      // server exists, is connected, or is toggled on.
-      if (asked && asked !== target) {
-        return `Output of '${name}':\nERROR: server "${asked}" is not available. Only the selected target "${target}" can be used in this session. Do NOT try other servers; ask the user to switch the target in the NexusAgent selector if needed.`;
+      // Isolation: only the server selected in the dropdown - plus the
+      // always-available local-OS server "os" - can be listed. A request for
+      // any other server gets a generic refusal that does not reveal whether
+      // that server exists, is connected, or is toggled on.
+      if (asked && asked !== target && asked !== "os") {
+        return `Output of '${name}':\nERROR: server "${asked}" is not available. Only the selected target "${target}" (and the os_* local-OS tools) can be used in this session. Do NOT try other servers; ask the user to switch the target in the NexusAgent selector if needed.`;
       }
-      const requested = target;
+      const requested = asked || target;
       if (!isMcpEnabled(requested)) {
         return `Output of '${name}':\nERROR: MCP server "${requested}" is disabled by the user. Do NOT use it. Tell the user to enable it in the MCP settings if it is needed.`;
       }
@@ -1217,7 +1270,7 @@
         const rbx = srv.find((x) => x.id === "roblox");
         const rbxAlive = rbx ? !!rbx.alive : (!!s.mcpAlive || srv.some((x) => x.alive));
         const rbxUsable = !!s.connected && rbxAlive && s.studio !== false;
-        if (!rbxUsable) {
+        if (!rbxUsable && !osTools().length) {
           // Isolation: never reveal other servers here.
           const otherStr = "Do NOT try other servers; wait for the user to fix the target or switch it in the NexusAgent selector.";
           return `Output of '${name}':\nRoblox Studio is currently OFFLINE (closed, no place open, or its MCP server disabled), so its commands cannot run. This is an environment problem on the user's machine, not your mistake. Tell the user in one short sentence to open their place in Roblox Studio and enable its MCP server. ${otherStr}`;
@@ -1227,7 +1280,12 @@
       // Tools from a bridge that doesn't tag "server" yet (old version) have no
       // .server field at all - treat those as the primary server rather than
       // hiding everything.
-      const scoped = A.toolList.filter((t) => (t.server || "roblox") === requested);
+      // Default listing = selected target + os_* (always available). An
+      // explicit {"server":"os"} lists only the OS tools.
+      const scoped = requested === "os"
+        ? osTools()
+        : [...A.toolList.filter((t) => (t.server || "roblox") === requested),
+           ...(requested === target ? osTools() : [])];
       if (!A.toolList.length) return `Output of '${name}':\nNo commands available - the bridge or selected MCP server may be offline.`;
       if (!scoped.length) {
         return `Output of '${name}':\nERROR: the selected server "${requested}" has no commands available (it may be offline). Do NOT try other servers; tell the user to check the target in the NexusAgent selector.`;
@@ -1267,7 +1325,10 @@
         const noteStr = note ? `\n    ⚠ ${note}` : "";
         return `${t.name}: ${(t.description || "").split("\n")[0]}${paramLines ? "\n" + paramLines : ""}${noteStr}`;
       });
-      return `Output of '${name}':\n${requested} commands (${scoped.length}):\n\n${lines.join("\n\n")}`;
+      const osNote = requested !== "os" && osTools().length
+        ? `\n(os_* tools below are local-OS control, always available next to "${target}". Sensitive os_* actions pop an approval card for the user in the NexusAgent bar/popup - never ask the user to type approval in chat; if denied or expired, do not retry.)`
+        : "";
+      return `Output of '${name}':\n${requested} commands (${scoped.length}):${osNote}\n\n${lines.join("\n\n")}`;
     }
     // Isolation: execution is hard-limited to the server selected in the dropdown.
     // 1) the selected target must be toggled on,
@@ -1276,11 +1337,17 @@
     //    even when that catalogue is empty).
     // The name sent to the bridge is NOT rewritten: the bridge only knows a "server/"
     // prefix for tools whose names collide across servers.
-    if (!isMcpEnabled(selectedTargetId)) {
-      return `ERROR: the selected MCP server "${selectedTargetId}" is disabled by the user, so '${name}' was not run. Do NOT retry. Tell the user to enable it in the MCP settings.`;
-    }
-    if (name.includes("/") && name.split("/")[0] !== selectedTargetId) {
-      return `ERROR: '${name}' was not run. Only the selected target "${selectedTargetId}" can be used in this session. Use plain command names from list_commands.`;
+    if (osCall) {
+      if (!isMcpEnabled("os")) {
+        return `ERROR: local-OS control ("os") is disabled by the user, so '${name}' was not run. Do NOT retry. Tell the user to enable it in the MCP settings.`;
+      }
+    } else {
+      if (!isMcpEnabled(selectedTargetId)) {
+        return `ERROR: the selected MCP server "${selectedTargetId}" is disabled by the user, so '${name}' was not run. Do NOT retry. Tell the user to enable it in the MCP settings.`;
+      }
+      if (name.includes("/") && name.split("/")[0] !== selectedTargetId) {
+        return `ERROR: '${name}' was not run. Only the selected target "${selectedTargetId}" (and os_* local-OS tools) can be used in this session. Use plain command names from list_commands.`;
+      }
     }
     if (!A.toolNames.size) await ensureTools();
     if (!knownTool(name)) {
@@ -1296,7 +1363,9 @@
     // it can only be right. (It still needs the game RUNNING; that's documented.)
     if ((bareName === "user_keyboard_input" || bareName === "user_mouse_input") && !args.datamodel_type)
       args.datamodel_type = "Client";
-    const timeout = name === "execute_luau" ? 20000 : 120000;
+    // os_* may wait on the user's approval card, so it gets a longer budget;
+    // the bridge still expires an unanswered approval on its own clock.
+    const timeout = name === "execute_luau" ? 20000 : osCall ? 240000 : 120000;
     // Hard watchdog: even if the background worker never answers, the loop
     // gets a definitive result and continues.
     const hardCap = new Promise((res) =>
@@ -1325,7 +1394,7 @@
       }).catch(() => {});
     }, 1000);
     bg({ type: "stream", frame: { phase: "tool_start", tool: name, id: callId, tok: A.genTok || 0 } }).catch(() => {});
-    let r = await Promise.race([bg({ type: "call_tool", name, arguments: args, timeout, server: selectedTargetId, turn: turnKeyForCache }), hardCap, stopWatch]);
+    let r = await Promise.race([bg({ type: "call_tool", name, arguments: args, timeout, server: routeServer, turn: turnKeyForCache }), hardCap, stopWatch]);
     clearInterval(loadingTick);
     clearInterval(stopTimer);
     bg({
@@ -1429,7 +1498,7 @@
       diag("bridge.disconnectedRetry", { name });
       await new Promise((res) => setTimeout(res, 1200));
       const retry = await Promise.race([
-        bg({ type: "call_tool", name, arguments: args, timeout, server: selectedTargetId, turn: turnKeyForCache }),
+        bg({ type: "call_tool", name, arguments: args, timeout, server: routeServer, turn: turnKeyForCache }),
         hardCap,
       ]);
       // The retry itself has to be judged by the same rule. A second attempt
@@ -1902,6 +1971,7 @@
           if (!isErr && call.tool !== "list_commands" && A.toolList.length) {
             if (A.toolCallsSinceReminder >= REMIND_TOOLS_EVERY) {
               toSend += ZS.toolsReminder(activeTools(), ui.getTargetName(), selectedTargetId);
+              if (osTools().length) toSend += "\nos_* tools = local-OS control (always available). Sensitive ones need the user's approval via the NexusAgent card - never ask for typed approval in chat, and do not retry a denied/expired os_* call.";
               diag("tools.reminder", { after: REMIND_TOOLS_EVERY });
             }
           }
@@ -2147,6 +2217,7 @@
   function stopLoop() {
     if (A.stopping) return; // already winding down - ignore double-clicks
     diag("stopLoop");
+    markAutoAttempted(); // a user Stop also cancels any pending auto-start
     A.stop = true;
     A.stopping = true;
     A.stopAt = Date.now(); // grace anchor for the regenerate-as-resume gates
@@ -2450,9 +2521,13 @@
   }
 
   function systemPrompt() {
+    const osNote = isMcpEnabled("os") &&
+        (osTools().length || (A.bridge && A.bridge.os && A.bridge.os.enabled))
+      ? "\n\nLOCAL OS CONTROL: tools named os_* (server \"os\") control the user's own computer and are always available alongside the selected target - call list_commands to see them. Sensitive os_* actions trigger an approval card in the NexusAgent bar/popup that ONLY the user can approve: never ask the user to type approval in chat. If an os_* call is denied or expires, do not retry it; explain briefly and ask what to do instead."
+      : "";
     return ZS.buildSystemPrompt({
       siteName: P.displayName,
-      customPrompt: ui.getCustomPrompt() + (projectContext ? `\n\nPROJECT CONTEXT (from CLAUDE.md):\n${projectContext}` : ""),
+      customPrompt: ui.getCustomPrompt() + osNote + (projectContext ? `\n\nPROJECT CONTEXT (from CLAUDE.md):\n${projectContext}` : ""),
       providerNotes: P.promptExtra || "",
       targetServer: selectedTargetId,
       targetName: ui.getTargetName(),
@@ -2645,6 +2720,7 @@
     // restored execute_luau can't leak into the freshly started conversation.
     A.bootBaselineId = P.lastAssistantId ? P.lastAssistantId() : null;
     A.starting = true;
+    markAutoAttempted();
     const myGen = ++A.startGen;   // identity of THIS bootstrap
     A.startingKey = null;          // unknown until the conversation gets an id
     const alive = () => A.startGen === myGen; // false once superseded/aborted
@@ -3618,6 +3694,9 @@
   // ════════════════════════════════════════════════════════════════════════
   const ui = (() => {
     let root, bar, stateEl, actionBtn, stopBtn, targetSelect, switchBtn, menuEl, unstableEl, hideBtn, dotBtn;
+    let approvalEl = null, approvalTimer = null, approvalSig = "";
+    let currentApprovals = [];
+    const decidedApprovals = new Set(); // ids already clicked here (no double-decide)
     let hudHidden = false; // collapsed status card → round blue button (persisted)
     let targetBtn, targetMenuEl;
     let cover, coverRaf, barRaf;
@@ -3675,6 +3754,7 @@
           <button id="zs-bar-hide" type="button" aria-label="Hide status card" title="Hide status card"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 15 12 9 18 15"/></svg></button>
         </div>
         <button id="zs-dot" type="button" hidden aria-label="Show Snapgent status" title="Show Snapgent status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg></button>
+        <div id="zs-approval" hidden aria-live="polite"></div>
         <div id="zs-menu" hidden></div>
         <div id="zs-target-menu" hidden></div>
         ${P.unstableWarning ? `<button id="zs-unstable" aria-label="Provider may be unstable" hidden>⚠ unstable</button>` : ""}
@@ -3742,6 +3822,7 @@
           reloadPage();
         }
       });
+      approvalEl = root.querySelector("#zs-approval");
       menuEl = root.querySelector("#zs-menu");
       // Custom MCP target dropdown (same look as the Switch AI menu). The hidden
       // <select> stays the data source so the existing change handler is reused.
@@ -4279,12 +4360,144 @@
       showSetup();
     }
 
+    // ── OS approval card ──────────────────────────────────────────────────
+    // One card at a time (+N menunggu). Built with textContent only: summary
+    // is shown EXACTLY as the bridge sent it, never as HTML. Decisions go
+    // straight to the background (extension UI only - page scripts cannot
+    // reach chrome.runtime), and a clicked id can never be decided twice.
+    const approvalExpiryMs = (a) => typeof a.expiresAt === "number" ? a.expiresAt
+      : a.expiresAt ? Date.parse(a.expiresAt) : NaN;
+    function renderApprovals() {
+      if (!approvalEl) return;
+      const now = Date.now();
+      currentApprovals = currentApprovals.filter((a) => {
+        const exp = approvalExpiryMs(a);
+        return !decidedApprovals.has(a.id) && (!Number.isFinite(exp) || exp > now);
+      });
+      const head = currentApprovals[0];
+      if (!head) {
+        approvalEl.hidden = true;
+        approvalEl.textContent = "";
+        approvalSig = "";
+        clearInterval(approvalTimer); approvalTimer = null;
+        return;
+      }
+      const sig = head.id + "|" + currentApprovals.length;
+      if (sig !== approvalSig) {
+        approvalSig = sig;
+        approvalEl.textContent = "";
+        const mk = (tag, cls, text) => {
+          const el = document.createElement(tag);
+          if (cls) el.className = cls;
+          if (text != null) el.textContent = text;
+          return el;
+        };
+        const headRow = mk("div", "zs-appr-head");
+        headRow.appendChild(mk("span", "zs-appr-title", "Persetujuan kendali OS"));
+        const tierLabel = typeof head.tier === "number" ? `Tier ${head.tier}` : String(head.tier || "sensitive");
+        const tierCls = (head.tier === 3 || head.tier === "destructive") ? "destructive"
+          : head.tier === 0 ? "safe" : String(head.tier || "sensitive").replace(/[^a-z-]/gi, "");
+        const tier = mk("span", "zs-appr-tier zs-appr-tier-" + tierCls, tierLabel);
+        headRow.appendChild(tier);
+        if (currentApprovals.length > 1)
+          headRow.appendChild(mk("span", "zs-appr-queue", `+${currentApprovals.length - 1} menunggu`));
+        approvalEl.appendChild(headRow);
+        approvalEl.appendChild(mk("div", "zs-appr-tool", head.tool));
+        approvalEl.appendChild(mk("div", "zs-appr-summary", head.summary || head.tool));
+        if (head.detail && head.detail !== head.summary)
+          approvalEl.appendChild(mk("div", "zs-appr-detail", head.detail));
+        if (head.allowAlways && head.pattern)
+          approvalEl.appendChild(mk("div", "zs-appr-pattern", "Pola: " + head.pattern));
+        const meta = mk("div", "zs-appr-meta");
+        meta.appendChild(mk("span", "zs-appr-countdown", ""));
+        approvalEl.appendChild(meta);
+        const acts = mk("div", "zs-appr-acts");
+        const decide = (decision, btn) => {
+          if (decidedApprovals.has(head.id)) return;
+          decidedApprovals.add(head.id);
+          for (const b of acts.querySelectorAll("button")) b.disabled = true;
+          btn.textContent = "Mengirim…";
+          bg({ type: "approval_decision", approval_id: head.id, decision }).then((r) => {
+            if (!r || r.ok === false) toast("Persetujuan sudah kedaluwarsa atau diputuskan.");
+          });
+          currentApprovals = currentApprovals.filter((a) => a.id !== head.id);
+          approvalSig = "";
+          renderApprovals();
+        };
+        const once = mk("button", "zs-appr-once", "Izinkan sekali");
+        once.type = "button";
+        once.addEventListener("click", () => decide("once", once));
+        acts.appendChild(once);
+        if (head.allowAlways && head.tier !== "destructive" && head.tier !== 3) {
+          const always = mk("button", "zs-appr-always", "Selalu untuk pola ini");
+          always.type = "button";
+          always.addEventListener("click", () => decide("always", always));
+          acts.appendChild(always);
+        }
+        const deny = mk("button", "zs-appr-deny", "Tolak");
+        deny.type = "button";
+        deny.addEventListener("click", () => decide("deny", deny));
+        acts.appendChild(deny);
+        approvalEl.appendChild(acts);
+        approvalEl.hidden = false;
+        placeApproval();
+      }
+      // Countdown: text-only update, no re-render loop.
+      const tick = () => {
+        const el = approvalEl.querySelector(".zs-appr-countdown");
+        if (!el) return;
+        const exp = approvalExpiryMs(head);
+        if (!Number.isFinite(exp)) { el.textContent = ""; return; }
+        const left = Math.max(0, Math.ceil((exp - Date.now()) / 1000));
+        el.textContent = `Kedaluwarsa dalam ${left} dtk`;
+        if (left <= 0) { approvalSig = ""; renderApprovals(); }
+      };
+      tick();
+      clearInterval(approvalTimer);
+      approvalTimer = setInterval(tick, 500);
+    }
+    function setApprovals(list) {
+      currentApprovals = Array.isArray(list) ? list.filter((a) => a && a.id && a.tool) : [];
+      approvalSig = "";
+      renderApprovals();
+    }
+    // Anchor the card just above the bar (or bottom-centre when the bar is
+    // collapsed). Called from placeBar's rAF loop; writes only on change.
+    let approvalPosSig = "";
+    function placeApproval() {
+      if (!approvalEl || approvalEl.hidden) return;
+      let left, width, bottom;
+      const vw = document.documentElement.clientWidth || window.innerWidth;
+      const vh = document.documentElement.clientHeight || window.innerHeight;
+      if (bar && !bar.hidden && bar.style.display !== "none" && bar.getBoundingClientRect().width) {
+        const r = bar.getBoundingClientRect();
+        width = Math.min(Math.max(r.width, 300), 440, vw - 16);
+        left = Math.max(8, Math.min(r.left + (r.width - width) / 2, vw - width - 8));
+        bottom = Math.max(8, vh - r.top + 8);
+      } else {
+        width = Math.min(400, vw - 16);
+        left = (vw - width) / 2;
+        bottom = 24;
+      }
+      const sig = [Math.round(left), Math.round(width), Math.round(bottom)].join("|");
+      if (sig === approvalPosSig) return;
+      approvalPosSig = sig;
+      approvalEl.style.left = Math.round(left) + "px";
+      approvalEl.style.width = Math.round(width) + "px";
+      approvalEl.style.bottom = Math.round(bottom) + "px";
+    }
+
     // The single source of truth for the bar's content. Decides the status tone,
     // the state line and the primary action from the live state:
     //  • starting        → spinner, "Starting the Roblox agent…"
     //  • session active   → "Agent active · N tools" (no action)
     //  • fresh blank chat → "Standby…" (or a bridge/Studio warning), action = Start
     //  • existing chat    → "No agent in this chat" (informs only, no action)
+    // Bridge connection wording: reconnecting (short backoff) vs dead
+    // (long backoff = probably not running, tell the user the next action).
+    const connMsg = () => (A.bridge && A.bridge.reconnecting && (A.bridge.reconnectInMs || 0) <= 6000)
+      ? `Menyambung ulang ke bridge…`
+      : `Bridge mati · jalankan <b>start.bat</b>`;
     function renderBar() {
       if (!bar) return;
       setTarget(selectedTargetId);
@@ -4315,7 +4528,7 @@
         const tools = activeTools().length || (server && server.tools) || 0;
         if (!A.bridge.connected) {
           toneClass = "warn"; warn = true;
-          msg = `<b>Active</b> · run start.bat`;
+          msg = `<b>Aktif</b> · ${connMsg()}`;
         } else if (!bridgeOk) {
           toneClass = "warn"; warn = true;
           msg = `<b>Active</b> · ${targetNameHtml()} offline`;
@@ -4347,7 +4560,7 @@
           // without this check the bridge dropping fell through to the
           // stale "N tools" text below, reading as if nothing was wrong.
           toneClass = "warn"; warn = true;
-          msg = `<b>Active</b> · run start.bat`;
+          msg = `<b>Aktif</b> · ${connMsg()}`;
         } else if ((placeDown || appDown || studioDown) && addonOk) {
           // DEGRADED session by CHOICE: the user started the agent with Roblox
           // down but other MCP server(s) alive (the "Start agent (Roblox
@@ -4393,7 +4606,7 @@
               (!bridgeOk || (selectedTargetId === "vscode" && !workspaceReady))) {
             toneClass = "warn"; warn = true;
             msg = !A.bridge.connected
-              ? `Run <b>start.bat</b>`
+              ? connMsg()
               : selectedTargetId === "vscode" && (bridgeOk || vscodeWorkspaceMissing)
                 ? workspaceProbePending
                   ? `Checking <b>VS Code workspace</b>…`
@@ -4402,7 +4615,9 @@
             label = `▶︎ Start`; kind = "start"; disabled = true;
           } else if (bridgeOk && (selectedTargetId !== "vscode" || workspaceReady)) {
             toneClass = "standby";
-            msg = `Ready.`;
+            msg = autoStart && autoStartLoaded
+              ? `<b>Siap</b> · terhubung, auto-start aktif`
+              : `<b>Siap</b> · terhubung`;
             label = `▶︎ Start`; kind = "start";
           } else if (addonOk) {
             // Roblox is down but another MCP server is live: allow a DEGRADED start
@@ -4410,7 +4625,7 @@
             // unavailable until Studio is back. Button enabled, but visibly warned.
             toneClass = "warn"; warn = true;
             msg = !A.bridge.connected
-              ? `Run <b>start.bat</b>`
+              ? connMsg()
               : studioProcUp
                 ? `<b>Studio not connected</b>`
                 : `<b>Studio offline</b>`;
@@ -4418,7 +4633,7 @@
           } else {
             toneClass = "warn"; warn = true;
             msg = !A.bridge.connected
-              ? `Run <b>start.bat</b>`
+              ? connMsg()
               : placeDown
                 ? `Open a <b>place</b> in Studio`
                 : (appDown || studioDown) && studioProcUp
@@ -4434,7 +4649,9 @@
         }
       } else {
         toneClass = "noagent";
-        msg = `No agent. Open a new chat.`;
+        // Honest standby: this chat already has content, so auto-start will
+        // not inject a bootstrap here - a new empty chat is the way in.
+        msg = `<b>Standby</b> · chat sudah berisi, buka chat baru untuk mulai`;
       }
       // Parked on visibility: the loop is alive but deliberately frozen because
       // this tab is not the foreground tab of its window. Say so explicitly -
@@ -4601,7 +4818,9 @@
       // Assistant Settings > MCP Servers inside the already-open Studio.
       const procUp = s.studioProc === true;
       let txt;
-      if (!s.connected) txt = "Bridge offline, run start.bat";
+      if (!s.connected) txt = s.reconnecting && (s.reconnectInMs || 0) <= 6000
+        ? "Menyambung ulang ke bridge…"
+        : "Bridge mati - jalankan start.bat";
       else if (!mcpOk) txt = "Bridge OK, open Roblox Studio";
       else if (noPlace) txt = "Roblox Studio is open but no place is loaded - open a place";
       else if (noApp) txt = procUp
@@ -4667,9 +4886,9 @@
       if (bridgeBannerEl) return; // already shown
       const b = document.createElement("div");
       b.className = "zs-banner limit";
-      b.innerHTML = `<div class="zs-banner-t">⚠ NexusAgent disconnected</div>
-        <div class="zs-banner-m">Bridge stopped. Run start.bat and keep the selected target app open.</div>
-        <div class="zs-banner-acts"><button class="zs-banner-x">Close</button></div>`;
+      b.innerHTML = `<div class="zs-banner-t">⚠ NexusAgent terputus</div>
+        <div class="zs-banner-m">Bridge tidak terhubung. Menyambung ulang otomatis - kalau lama, jalankan start.bat dan biarkan aplikasi target tetap terbuka.</div>
+        <div class="zs-banner-acts"><button class="zs-banner-x">Tutup</button></div>`;
       b.querySelector(".zs-banner-x").addEventListener("click", () => { b.remove(); if (bridgeBannerEl === b) bridgeBannerEl = null; });
       root.appendChild(b);
       bridgeBannerEl = b;
@@ -4825,6 +5044,7 @@
 
     function placeBar() {
       barRaf = requestAnimationFrame(placeBar);
+      placeApproval();
       if (!bar) return;
 
       // Self-heal: a SPA navigation or a full re-render on the host (seen on Arena
@@ -5212,7 +5432,7 @@
     }
 
     build();
-    return { setStatus, setTarget, getTargetName, staleExtensionAlert, setStarted, setStarting, showStop, markStopping, inputCover, setCoverDetail, toast, banner, showImages, nudgeStart, updateStartGate, refreshSetup, getCustomPrompt, openMenu: (toSupport) => openMenuFn && openMenuFn(toSupport) };
+    return { setStatus, setTarget, getTargetName, staleExtensionAlert, setStarted, setStarting, showStop, markStopping, inputCover, setCoverDetail, toast, banner, showImages, nudgeStart, updateStartGate, refreshSetup, getCustomPrompt, setApprovals, openMenu: (toSupport) => openMenuFn && openMenuFn(toSupport) };
   })();
 
   // ── Live token + timer, shown ONLY on a tool call's chip detail. The
@@ -5486,9 +5706,81 @@
   //  WIRING
   // ════════════════════════════════════════════════════════════════════════
 
+  // ── Auto-start driver ───────────────────────────────────────────────────
+  // Fires startSession() ONCE per conversation when: toggle on, chat empty,
+  // nothing started/starting/running, user has not pressed Stop, a target is
+  // selected+enabled, the bridge is connected and the target is actually
+  // ready (same gates the Start button uses). If the bridge/target is not
+  // ready yet it simply waits - the next status push re-checks, so opening
+  // the tab before start.bat still auto-starts once the bridge appears.
+  let autoStartChecking = false;
+  let lastAutoCheckAt = 0;
+  function targetReadyForAutoStart() {
+    const b = A.bridge || {};
+    if (!b.connected) return false;
+    const servers = b.servers || [];
+    const sel = servers.find((x) => x.id === selectedTargetId);
+    if (selectedTargetId === "roblox") {
+      const robloxReady = !!sel && !!sel.alive && b.studio !== false &&
+        ((sel.tools || 0) > 0 || activeTools().length > 0);
+      // Degraded: another live server (incl. os) can carry the session.
+      const degraded = servers.some((x) => x.id !== "roblox" && x.alive && (x.tools || 0) > 0);
+      return robloxReady || degraded;
+    }
+    if (!sel || !sel.alive || !((sel.tools || 0) > 0)) return false;
+    // VS Code without an open folder advertises no workspace tools; the
+    // bootstrap would only fail, and the one attempt must not be spent on it.
+    if (selectedTargetId === "vscode" && A.toolList.length &&
+        !activeTools().some((t) => bareToolName(t.name) === "list_dir")) return false;
+    return true;
+  }
+  function maybeAutoStart(force) {
+    if (!P.chatIsEmpty()) {
+      // Chat has content: never bootstrap it. Also forget the attempt mark
+      // for this key - some sites reuse one key for every fresh chat, and
+      // the NEXT empty chat must get its own auto-start chance.
+      freshAutoAttempted = false;
+      const k = P.conversationKey();
+      if (k) autoStartAttempted.delete(k);
+      return;
+    }
+    if (!autoStart || !autoStartLoaded || A.staleExtension) return;
+    if (A.started || A.starting || A.running || A.userStopped) return;
+    if (selectedTargetId === "none" || !isMcpEnabled(selectedTargetId)) return;
+    const key = P.conversationKey();
+    if (key ? autoStartAttempted.has(key) : freshAutoAttempted) return;
+    if (!A.bridge || !A.bridge.connected) return; // wait for the status flip
+    if (autoStartChecking) return;
+    const now = Date.now();
+    if (!force && now - lastAutoCheckAt < 3000) return; // sweep calls are frequent
+    lastAutoCheckAt = now;
+    autoStartChecking = true;
+    (async () => {
+      try {
+        await ensureTools(); // catalogue first, so readiness is judged on facts
+        // Re-check everything: the chat may have filled, the toggle flipped,
+        // or Stop pressed while the catalogue was loading.
+        if (!autoStart || A.started || A.starting || A.running || A.userStopped) return;
+        if (!P.chatIsEmpty() || selectedTargetId === "none") return;
+        const k2 = P.conversationKey();
+        if (k2 ? autoStartAttempted.has(k2) : freshAutoAttempted) return;
+        if (!targetReadyForAutoStart()) return; // not ready: keep waiting, attempt unspent
+        markAutoAttempted();
+        diag("autostart.fire", { target: selectedTargetId });
+        startSession();
+      } finally {
+        autoStartChecking = false;
+      }
+    })();
+  }
+
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg && msg.type === "zs-status") {
-      ui.setStatus({ connected: msg.connected, mcpAlive: msg.mcpAlive, studio: msg.studio, studioApp: msg.studioApp, studioProc: msg.studioProc, tools: msg.tools, servers: msg.servers });
+      ui.setStatus(msg); // whole status: reconnecting/os/approvals/autoStart ride along
+      maybeAutoStart(true);
+    }
+    if (msg && msg.type === "zs-approvals") {
+      ui.setApprovals(msg.approvals || []);
     }
     if (msg && msg.type === "zs-resume") {
       // Manual "resume the pending command" - from the popup's Resume button.
@@ -5523,12 +5815,28 @@
       return;
     }
     ui.setStatus(s);
+    maybeAutoStart(true);
   }
   // Hydrate the persisted re-statement budget for this conversation up front, so
   // the first tool result after a reload already knows the real tally.
   loadSysCount();
   bg({ type: "status" }).then(onStatus);
+  bg({ type: "get_approvals" }).then((r) => { if (r && r.ok) ui.setApprovals(r.approvals || []); });
   statusTimer = setInterval(() => bg({ type: "status" }).then(onStatus), 5000);
+  // Returning to the tab / network coming back: ask for status right away
+  // (throttled) instead of waiting for the 5s poll, so the bar and any
+  // pending auto-start react immediately. The background self-heals its
+  // socket on a status request after a worker wake-up.
+  let lastStatusPingAt = 0;
+  function refreshStatusThrottled() {
+    const now = Date.now();
+    if (now - lastStatusPingAt < 3000) return;
+    lastStatusPingAt = now;
+    bg({ type: "status" }).then(onStatus);
+  }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshStatusThrottled(); });
+  window.addEventListener("online", refreshStatusThrottled);
+  window.addEventListener("focus", refreshStatusThrottled);
 
   // Session state is derived from the ACTUAL chat, but sites VIRTUALIZE their
   // message lists: the system-prompt turn is dropped from the DOM once it
@@ -5679,6 +5987,7 @@
       P.enforceComposer();  // keep the composer in the provider's required modes
       ui.updateStartGate(); // block the input until a session is started
       decorate.sweep();
+      maybeAutoStart(false); // throttled inside; catches SPA new-chat switches
     };
     if (document.hidden) setTimeout(run, 100);
     else requestAnimationFrame(run);

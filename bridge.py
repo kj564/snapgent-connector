@@ -3,15 +3,18 @@
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
 import re
+import secrets
 import signal
 import socket
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -180,7 +183,33 @@ es.onmessage=()=>{};
 poll(); setInterval(poll,1000);
 </script></body></html>"""
 MCP_PROTOCOL_VERSION = "2024-11-05"
-BRIDGE_VERSION = "3.9.14+muse-roblox"
+BRIDGE_VERSION = "3.10.0+muse-os"  # package v4.4.0: local-tab OS control
+
+# --- OS control (v4.4.0) -----------------------------------------------------
+# The "os" MCP server (os_mcp.py) gives the agent local OS control through the
+# extension tab only: no relay, no daemon, no cloud. This bridge is the policy
+# gate in front of it - os_policy.classify() decides auto / approval / deny per
+# call, approval is answered by the user in the extension that owns the
+# websocket, and every decision lands in a hash-chained audit log. If
+# os_policy is missing or broken the gate fails CLOSED: os tools are refused,
+# never waved through.
+PROTECTED_SERVER_IDS = ("roblox", "vscode", "memory", "os")
+OS_SERVER_ID = "os"
+AUDIT_PATH = ROOT / "logs" / "audit.jsonl"
+AUDIT_GENESIS_PREV = "0" * 64
+APPROVAL_TIMEOUT_DEFAULT = 120
+APPROVAL_TIMEOUT_MIN = 15
+APPROVAL_TIMEOUT_MAX = 600
+
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+try:
+    import os_policy
+except Exception as _os_policy_exc:  # missing/broken policy -> gate denies os tools
+    os_policy = None
+    _OS_POLICY_IMPORT_ERROR = f"{type(_os_policy_exc).__name__}: {_os_policy_exc}"
+else:
+    _OS_POLICY_IMPORT_ERROR = None
 MAX_LOG_CHARS = 1000
 MAX_CONCURRENT_REQUESTS = 32
 BIG_PAYLOAD_THREAD_BYTES = 256 * 1024
@@ -221,6 +250,132 @@ def log(message: str) -> None:
 
 def _json_line(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+# Defence in depth for the audit log / approval detail: os_policy.redact_args
+# is the primary redactor, but a token that slips through it must still never
+# reach disk or the approval card.
+_SECRET_PATTERNS = (
+    (re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._\-+/=]{8,}"), r"\1 [teredaksi]"),
+    (
+        re.compile(
+            r"(?i)\b(api[_-]?key|access[_-]?token|auth[_-]?token|password|passwd|secret|token)"
+            r"\s*[:=]\s*\S+"
+        ),
+        r"\1=[teredaksi]",
+    ),
+    (re.compile(r"\b(?:sk|ghp|gho|github_pat|xox[baprs])[-_][A-Za-z0-9_\-]{8,}\b"), "[teredaksi]"),
+)
+
+
+def _scrub_text(text: str) -> str:
+    for pattern, replacement in _SECRET_PATTERNS:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+def _cap_for_audit(value: Any, depth: int = 0) -> Any:
+    """Bounded, JSON-safe copy of redacted args for the audit log.
+
+    Caps string length / container size so clipboard text, typed text or a
+    screenshot payload can never bloat (or leak through) the log even if the
+    redactor missed it.
+    """
+    if isinstance(value, str):
+        scrubbed = _scrub_text(value)
+        if len(scrubbed) <= 500:
+            return scrubbed
+        return scrubbed[:200] + f"...[terpotong, {len(scrubbed)} karakter]"
+    if isinstance(value, dict):
+        if depth > 4:
+            return "[terlalu dalam]"
+        return {
+            str(key)[:100]: _cap_for_audit(item, depth + 1)
+            for key, item in list(value.items())[:50]
+        }
+    if isinstance(value, (list, tuple)):
+        if depth > 4:
+            return "[terlalu dalam]"
+        return [_cap_for_audit(item, depth + 1) for item in list(value)[:50]]
+    if isinstance(value, bool) or value is None or isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return value if value == value and value not in (float("inf"), float("-inf")) else str(value)
+    return str(value)[:200]
+
+
+def _canonical_json(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def _clamp_approval_timeout(value: Any) -> float:
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return float(APPROVAL_TIMEOUT_DEFAULT)
+    if seconds != seconds or seconds in (float("inf"), float("-inf")):
+        return float(APPROVAL_TIMEOUT_DEFAULT)
+    return max(float(APPROVAL_TIMEOUT_MIN), min(float(APPROVAL_TIMEOUT_MAX), seconds))
+
+
+def _atomic_write_json(path: Path, data: Dict[str, Any]) -> None:
+    """Write JSON via a temp file + replace so a crash never truncates config."""
+    temp_path = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
+    try:
+        if path.exists():
+            # Last-known-good copy before any config mutation (OpenClaw
+            # config discipline): a bad patch never destroys the only copy.
+            backup = path.with_name(path.name + ".bak")
+            backup.write_bytes(path.read_bytes())
+        with temp_path.open("w", encoding="utf-8") as handle:
+            handle.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        temp_path.replace(path)
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
+def _read_config_document() -> Dict[str, Any]:
+    if not CONFIG_PATH.exists():
+        return {}
+    try:
+        document = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise RuntimeError(f"Could not read {CONFIG_PATH.name}: {error}") from error
+    if not isinstance(document, dict):
+        raise RuntimeError(f"{CONFIG_PATH.name} must contain a JSON object.")
+    return document
+
+
+def _normalize_os_config(raw: Any) -> Dict[str, Any]:
+    """Coerce an osControl mapping (or a whole config document) to the wire shape."""
+    config: Dict[str, Any] = {}
+    if isinstance(raw, dict):
+        nested = raw.get("osControl")
+        config = nested if isinstance(nested, dict) else raw
+
+    def _str_list(key: str) -> List[str]:
+        value = config.get(key)
+        if isinstance(value, str):
+            value = [value]
+        if not isinstance(value, list):
+            return []
+        return [item for item in value if isinstance(item, str)]
+
+    timeout = _clamp_approval_timeout(config.get("approvalTimeoutSec", APPROVAL_TIMEOUT_DEFAULT))
+    return {
+        # Only an explicit false disables OS control; a missing key means the
+        # setup defaults apply and the approval gate is the protection.
+        "enabled": config.get("enabled") is not False,
+        "roots": _str_list("roots"),
+        "shellAllow": _str_list("shellAllow"),
+        "appAllow": _str_list("appAllow"),
+        "screenshot": config.get("screenshot") is True,
+        "input": config.get("input") is True,
+        "approvalTimeoutSec": int(timeout) if float(timeout).is_integer() else timeout,
+        "alwaysAllow": _str_list("alwaysAllow"),
+    }
 
 
 class MCPServer:
@@ -574,6 +729,15 @@ class Bridge:
         self._last_calls: Dict[int, Dict[str, Any]] = {}
         self._client_tokens: Dict[int, int] = {}
         self._next_client_token = 0
+        # OS control gate state. os_paused is the user's kill switch: while it
+        # is on, every os_* tool is refused before dispatch.
+        self.os_paused = False
+        self._pending_approvals: Dict[str, Dict[str, Any]] = {}
+        self._audit_lock = asyncio.Lock()
+        self._config_lock = asyncio.Lock()
+        self._audit_seq: Optional[int] = None
+        self._audit_prev: Optional[str] = None
+        self._os_config_cache: Optional[Tuple[Tuple[int, int], Dict[str, Any]]] = None
 
     def load_config(self) -> Dict[str, Dict[str, Any]]:
         if not CONFIG_PATH.exists():
@@ -671,7 +835,784 @@ class Bridge:
             "mcp_alive": any(server.alive for server in self.servers.values()),
             "tools": self._catalog,
             "servers": self._server_status(),
+            "os": self._os_summary(),
         }
+
+    # --- OS control: config --------------------------------------------------
+
+    def _load_os_config_fresh(self, strict: bool = False) -> Dict[str, Any]:
+        """Read osControl fresh from disk via os_policy (the policy owner).
+
+        strict=True is the gate path: a missing/broken policy or unreadable
+        config raises so the caller can fail closed. Non-strict (status / UI)
+        falls back to reading config.json directly, then to disabled defaults.
+        """
+        if os_policy is not None:
+            try:
+                return _normalize_os_config(os_policy.load_os_config(str(ROOT)))
+            except Exception as error:
+                if strict:
+                    raise RuntimeError(f"os_policy.load_os_config failed: {error}") from error
+                log(f"os config load failed, falling back to config.json: {error}")
+        elif strict:
+            raise RuntimeError(f"os_policy unavailable: {_OS_POLICY_IMPORT_ERROR}")
+        try:
+            return _normalize_os_config(_read_config_document())
+        except RuntimeError as error:
+            log(f"os config unreadable: {error}")
+            disabled = _normalize_os_config({})
+            disabled["enabled"] = False
+            return disabled
+
+    def _load_os_config_cached(self) -> Dict[str, Any]:
+        """Summary-path config, cached on config.json (mtime, size)."""
+        try:
+            stat = CONFIG_PATH.stat()
+            stamp = (stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            stamp = (0, 0)
+        cached = self._os_config_cache
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+        config = self._load_os_config_fresh()
+        self._os_config_cache = (stamp, config)
+        return config
+
+    def _os_summary(self) -> Dict[str, Any]:
+        """Broadcast-safe OS state: counts and flags, never the roots list."""
+        config = self._load_os_config_cached()
+        os_server = self.servers.get(OS_SERVER_ID)
+        return {
+            "paused": self.os_paused,
+            "enabled": bool(config["enabled"]),
+            "screenshot": bool(config["screenshot"]),
+            "input": bool(config["input"]),
+            "rootsCount": len(config["roots"]),
+            "tools": len(os_server.tools) if os_server and os_server.alive else 0,
+        }
+
+    def _os_config_wire(self, config: Dict[str, Any]) -> Dict[str, Any]:
+        return {**config, "paused": self.os_paused}
+
+    async def _update_os_control(self, mutator: Any) -> List[str]:
+        """Apply mutator(osControl dict) -> changed keys, atomically.
+
+        The whole config document round-trips, so mcpServers and any other
+        user fields are preserved exactly; only osControl keys the mutator
+        touches can change.
+        """
+        async with self._config_lock:
+            document = _read_config_document()
+            if "mcpServers" not in document:
+                # Keep the document loadable by load_config() even when an OS
+                # config write is the very first thing to create config.json.
+                document["mcpServers"] = {}
+            os_control = document.get("osControl")
+            if not isinstance(os_control, dict):
+                os_control = {}
+                document["osControl"] = os_control
+            changed = mutator(os_control)
+            if changed:
+                _atomic_write_json(CONFIG_PATH, document)
+                self._os_config_cache = None
+            return list(changed or [])
+
+    async def _persist_always_allow(self, pattern: str) -> None:
+        def _mutate(os_control: Dict[str, Any]) -> List[str]:
+            current = os_control.get("alwaysAllow")
+            entries = [item for item in current if isinstance(item, str)] if isinstance(current, list) else []
+            if pattern in entries:
+                return []
+            if len(entries) >= 500:
+                raise RuntimeError("osControl.alwaysAllow is full (500 patterns).")
+            entries.append(pattern)
+            os_control["alwaysAllow"] = entries
+            return ["alwaysAllow"]
+
+        await self._update_os_control(_mutate)
+
+    # --- OS control: audit log (append-only, hash-chained) -------------------
+
+    def _init_audit_chain_locked(self) -> None:
+        """Recover (seq, prev hash) from the last parseable audit line."""
+        self._audit_seq = 0
+        self._audit_prev = AUDIT_GENESIS_PREV
+        try:
+            if not AUDIT_PATH.exists() or AUDIT_PATH.stat().st_size == 0:
+                return
+            with AUDIT_PATH.open("rb") as handle:
+                handle.seek(max(0, AUDIT_PATH.stat().st_size - 1024 * 1024))
+                tail = handle.read().decode("utf-8", errors="replace")
+        except OSError as error:
+            log(f"audit log unreadable, starting a new chain segment: {error}")
+            return
+        for line in reversed([item for item in tail.splitlines() if item.strip()]):
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(entry, dict) and isinstance(entry.get("seq"), int) and isinstance(entry.get("hash"), str):
+                self._audit_seq = entry["seq"]
+                self._audit_prev = entry["hash"]
+                return
+        log("audit log has no parseable tail entry; starting a new chain segment")
+
+    async def _audit(
+        self,
+        *,
+        tool: str,
+        server: str,
+        tier: Optional[int],
+        decision: str,
+        ok: bool,
+        ms: float,
+        args: Any,
+    ) -> None:
+        """Append one hash-chained entry: hash = sha256(prev + canonical(entry)).
+
+        Args must already be redacted (os_policy.redact_args); _cap_for_audit
+        bounds and scrubs them again. A failed audit write is logged loudly
+        but never turns a completed tool call into a fake failure.
+        """
+        try:
+            async with self._audit_lock:
+                if self._audit_seq is None:
+                    self._init_audit_chain_locked()
+                seq = int(self._audit_seq or 0) + 1
+                prev = self._audit_prev or AUDIT_GENESIS_PREV
+                entry: Dict[str, Any] = {
+                    "ts": datetime.now(timezone.utc).isoformat(),
+                    "seq": seq,
+                    "tool": tool,
+                    "server": server,
+                    "tier": tier,
+                    "decision": decision,
+                    "ok": bool(ok),
+                    "ms": int(max(0.0, ms)),
+                    "args": _cap_for_audit(args),
+                    "prev": prev,
+                }
+                entry["hash"] = hashlib.sha256(
+                    (prev + _canonical_json(entry)).encode("utf-8")
+                ).hexdigest()
+                AUDIT_PATH.parent.mkdir(parents=True, exist_ok=True)
+                with AUDIT_PATH.open("a", encoding="utf-8") as handle:
+                    handle.write(_json_line(entry) + "\n")
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                self._audit_seq = seq
+                self._audit_prev = entry["hash"]
+        except Exception as error:
+            log(f"audit log write failed: {type(error).__name__}: {error}")
+
+    def _read_audit_tail(self, limit: int) -> Tuple[List[Dict[str, Any]], bool]:
+        """Latest `limit` entries (oldest first) + whether the chain verifies."""
+        if not AUDIT_PATH.exists():
+            return [], True
+        try:
+            size = AUDIT_PATH.stat().st_size
+            offset = max(0, size - 4 * 1024 * 1024)
+            with AUDIT_PATH.open("rb") as handle:
+                handle.seek(offset)
+                text = handle.read().decode("utf-8", errors="replace")
+        except OSError:
+            return [], False
+        lines = [line for line in text.splitlines() if line.strip()]
+        if offset > 0 and lines:
+            lines = lines[1:]  # first line is a partial read
+        entries: List[Dict[str, Any]] = []
+        chain_ok = True
+        for line in lines[-limit:]:
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                chain_ok = False
+                continue
+            if not isinstance(entry, dict):
+                chain_ok = False
+                continue
+            entries.append(entry)
+        previous_hash: Optional[str] = None
+        for entry in entries:
+            stored = entry.get("hash")
+            core = {key: value for key, value in entry.items() if key != "hash"}
+            recomputed = hashlib.sha256(
+                (str(entry.get("prev", "")) + _canonical_json(core)).encode("utf-8")
+            ).hexdigest()
+            if stored != recomputed:
+                chain_ok = False
+            if previous_hash is not None and entry.get("prev") != previous_hash:
+                chain_ok = False
+            previous_hash = stored if isinstance(stored, str) else None
+        if offset == 0 and entries and entries[0].get("prev") != AUDIT_GENESIS_PREV:
+            chain_ok = False
+        return entries, chain_ok
+
+    # --- OS control: redaction / classification helpers ----------------------
+
+    def _redact_args_safe(self, tool: str, arguments: Dict[str, Any]) -> Any:
+        if os_policy is not None:
+            try:
+                return os_policy.redact_args(tool, arguments)
+            except Exception as error:
+                log(f"os_policy.redact_args failed for {tool}: {error}")
+        # Fail-safe: keys only, never values, when the redactor is unavailable.
+        return {str(key): "[teredaksi]" for key in arguments}
+
+    def _classify_os(self, tool: str, arguments: Dict[str, Any], config: Dict[str, Any]) -> Dict[str, Any]:
+        if os_policy is None:
+            raise RuntimeError(f"os_policy unavailable: {_OS_POLICY_IMPORT_ERROR}")
+        result = os_policy.classify(tool, arguments, config)
+        if not isinstance(result, dict):
+            raise RuntimeError("os_policy.classify returned an invalid result.")
+        action = result.get("action")
+        if action not in ("auto", "approval", "deny"):
+            raise RuntimeError(f"os_policy.classify returned an invalid action: {action!r}")
+        tier = result.get("tier")
+        return {
+            "tier": tier if isinstance(tier, int) and not isinstance(tier, bool) and tier >= 0 else 2,
+            "action": action,
+            "pattern": result.get("pattern") if isinstance(result.get("pattern"), str) and result.get("pattern") else None,
+            "allowAlways": result.get("allowAlways") is True,
+            "summary": _scrub_text(str(result.get("summary") or f"Jalankan tool {tool}"))[:300],
+            "reason": _scrub_text(str(result.get("reason") or ""))[:500],
+        }
+
+    async def _os_deny(
+        self,
+        websocket: Any,
+        request_id: Any,
+        tool: str,
+        tier: Optional[int],
+        decision: str,
+        kind: str,
+        message: str,
+        args_redacted: Any,
+        started: float,
+    ) -> None:
+        """Audit a refused os call and answer the agent in Indonesian."""
+        await self._audit(
+            tool=tool,
+            server=OS_SERVER_ID,
+            tier=tier,
+            decision=decision,
+            ok=False,
+            ms=(time.monotonic() - started) * 1000,
+            args=args_redacted,
+        )
+        await self._send_client(
+            websocket,
+            {"type": "tool_result", "id": request_id, "ok": False, "kind": kind, "error": message},
+        )
+        log(f"<- {tool} OS GATE {decision}: {message[:160]}")
+
+    async def _os_gate(
+        self,
+        websocket: Any,
+        request_id: Any,
+        tool: str,
+        arguments: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        """Policy gate for one os_* call, run BEFORE dispatch and replay cache.
+
+        Returns None when the call was refused (error already sent + audited),
+        else {decision, tier, args_redacted, cacheable}. cacheable is only
+        true for auto tier 0/1: an approval-gated (tier >= 2) result is never
+        stored in or answered from the replay cache, so a repeated call always
+        needs a fresh decision. The caller audits the execution outcome.
+        """
+        started = time.monotonic()
+        args_redacted = self._redact_args_safe(tool, arguments)
+        try:
+            config = self._load_os_config_fresh(strict=True)
+            classification = self._classify_os(tool, arguments, config)
+        except Exception as error:
+            # Fail closed: no policy, no OS control.
+            if self.os_paused:
+                await self._os_deny(
+                    websocket, request_id, tool, None, "paused", "os_paused",
+                    f"Kendali OS sedang dijeda (paused) oleh pengguna. Tool {tool} tidak "
+                    "dijalankan. Jangan coba lagi sampai pengguna melanjutkan kendali OS "
+                    "dari extension.",
+                    args_redacted, started,
+                )
+            else:
+                await self._os_deny(
+                    websocket, request_id, tool, None, "error", "os_denied",
+                    f"Kebijakan kendali OS tidak tersedia atau rusak ({error}), jadi tool "
+                    f"{tool} ditolak demi keamanan (fail-closed) dan tidak dijalankan. "
+                    "Jangan ulangi; laporkan ke pengguna.",
+                    args_redacted, started,
+                )
+            return None
+        tier = classification["tier"]
+        if self.os_paused:
+            await self._os_deny(
+                websocket, request_id, tool, tier, "paused", "os_paused",
+                f"Kendali OS sedang dijeda (paused) oleh pengguna. Tool {tool} tidak "
+                "dijalankan. Jangan coba lagi sampai pengguna melanjutkan kendali OS "
+                "dari extension.",
+                args_redacted, started,
+            )
+            return None
+        if not config["enabled"]:
+            await self._os_deny(
+                websocket, request_id, tool, tier, "deny", "os_denied",
+                f"Kendali OS nonaktif di config (osControl.enabled=false). Tool {tool} "
+                "tidak dijalankan. Pengguna dapat mengaktifkannya dari extension.",
+                args_redacted, started,
+            )
+            return None
+        action = classification["action"]
+        if action == "deny":
+            reason = classification["reason"]
+            await self._os_deny(
+                websocket, request_id, tool, tier, "deny", "os_denied",
+                f"Tool {tool} ditolak oleh kebijakan keamanan OS"
+                + (f": {reason}" if reason else "")
+                + ". Tool tidak dijalankan. Jangan ulangi dengan cara lain untuk "
+                "mengakali penolakan ini.",
+                args_redacted, started,
+            )
+            return None
+        if action == "auto":
+            return {
+                "decision": "auto",
+                "tier": tier,
+                "args_redacted": args_redacted,
+                "cacheable": tier <= 1,
+            }
+
+        # action == "approval": ask the user in the extension that owns this
+        # websocket. The id is cryptographic-random and the decision is only
+        # accepted from that same socket (see _handle_approval_decision), so a
+        # web page cannot forge an approval: it cannot even open the socket
+        # (origin gate), let alone guess the id or impersonate the owner.
+        timeout_seconds = _clamp_approval_timeout(config.get("approvalTimeoutSec"))
+        approval_id = secrets.token_urlsafe(32)
+        future: asyncio.Future = asyncio.get_running_loop().create_future()
+        expires_at = time.time() + timeout_seconds
+        detail_parts = []
+        if classification["reason"]:
+            detail_parts.append(classification["reason"])
+        detail_parts.append(
+            _scrub_text(json.dumps(_cap_for_audit(args_redacted), ensure_ascii=False))[:1500]
+        )
+        # Canonical plan (OpenClaw exec-approval discipline): the exact
+        # tool+args+tier+pattern the card shows is hashed and stored; the
+        # executed call is this stored request, and a fresh classification
+        # that no longer matches the plan voids the approval below.
+        plan_hash = hashlib.sha256(json.dumps(
+            {"tool": tool, "args": arguments, "tier": tier,
+             "pattern": classification["pattern"]},
+            sort_keys=True, ensure_ascii=False, default=str,
+        ).encode("utf-8")).hexdigest()
+        self._pending_approvals[approval_id] = {
+            "plan_hash": plan_hash,
+            "future": future,
+            "websocket": websocket,
+            "tool": tool,
+            "args_redacted": args_redacted,
+            "pattern": classification["pattern"],
+            "allowAlways": classification["allowAlways"],
+            "tier": tier,
+            "expires": expires_at,
+        }
+        await self._send_client(
+            websocket,
+            {
+                "type": "approval_request",
+                "approval": {
+                    "id": approval_id,
+                    "tool": tool,
+                    "server": OS_SERVER_ID,
+                    "tier": tier,
+                    "summary": classification["summary"],
+                    "detail": "\n".join(detail_parts),
+                    "pattern": classification["pattern"],
+                    "allowAlways": classification["allowAlways"],
+                    "planHash": plan_hash[:16],
+                    # Epoch milliseconds (JS Date.now() convention).
+                    "expiresAt": int(expires_at * 1000),
+                    "expiresInSec": int(timeout_seconds),
+                },
+            },
+        )
+        log(f"approval requested for {tool} tier={tier} timeout={int(timeout_seconds)}s")
+        try:
+            outcome = await asyncio.wait_for(future, timeout=timeout_seconds)
+        except asyncio.TimeoutError:
+            self._pending_approvals.pop(approval_id, None)
+            await self._os_deny(
+                websocket, request_id, tool, tier, "timeout", "approval_timeout",
+                f"Persetujuan untuk tool {tool} kedaluwarsa tanpa keputusan pengguna. "
+                "Tool tidak dijalankan. Jangan ulangi otomatis; tanyakan pengguna bila "
+                "masih diperlukan.",
+                args_redacted, started,
+            )
+            return None
+        except asyncio.CancelledError:
+            self._pending_approvals.pop(approval_id, None)
+            await self._audit(
+                tool=tool, server=OS_SERVER_ID, tier=tier, decision="error", ok=False,
+                ms=(time.monotonic() - started) * 1000, args=args_redacted,
+            )
+            raise
+        self._pending_approvals.pop(approval_id, None)
+        decision = outcome.get("decision") if isinstance(outcome, dict) else None
+        source = outcome.get("source") if isinstance(outcome, dict) else None
+        if decision not in ("once", "always"):
+            if source == "paused":
+                await self._os_deny(
+                    websocket, request_id, tool, tier, "paused", "os_paused",
+                    f"Kendali OS dijeda (paused) oleh pengguna saat menunggu persetujuan. "
+                    f"Tool {tool} tidak dijalankan.",
+                    args_redacted, started,
+                )
+            elif source == "disconnect":
+                await self._os_deny(
+                    websocket, request_id, tool, tier, "deny", "approval_denied",
+                    f"Koneksi extension terputus saat menunggu persetujuan untuk tool "
+                    f"{tool}. Tool tidak dijalankan.",
+                    args_redacted, started,
+                )
+            elif source == "timeout":
+                await self._os_deny(
+                    websocket, request_id, tool, tier, "timeout", "approval_timeout",
+                    f"Persetujuan untuk tool {tool} sudah kedaluwarsa. Tool tidak "
+                    "dijalankan. Jangan ulangi otomatis.",
+                    args_redacted, started,
+                )
+            else:
+                await self._os_deny(
+                    websocket, request_id, tool, tier, "deny", "approval_denied",
+                    f"Pengguna menolak persetujuan untuk tool {tool}. Tool tidak "
+                    "dijalankan. Jangan ulangi permintaan yang sama; tanyakan pengguna "
+                    "bila perlu.",
+                    args_redacted, started,
+                )
+            return None
+        if decision == "always":
+            pattern = classification["pattern"]
+            if classification["allowAlways"] and isinstance(pattern, str) and pattern:
+                try:
+                    await self._persist_always_allow(pattern)
+                except Exception as error:
+                    # The user approved this call either way; only the
+                    # remembering failed. Proceed once, say so in the log.
+                    log(f"could not persist alwaysAllow pattern {pattern!r}: {error}")
+            else:
+                decision = "once"
+        # The world may have changed while the user decided: the kill switch,
+        # a disabled config, or a fresh deny classification all win over an
+        # approval granted for the old state.
+        if self.os_paused:
+            await self._os_deny(
+                websocket, request_id, tool, tier, "paused", "os_paused",
+                f"Kendali OS dijeda (paused) oleh pengguna. Tool {tool} tidak "
+                "dijalankan meskipun sempat disetujui.",
+                args_redacted, started,
+            )
+            return None
+        if getattr(websocket, "close_code", None) is not None:
+            await self._os_deny(
+                websocket, request_id, tool, tier, "deny", "approval_denied",
+                f"Koneksi extension sudah tertutup. Tool {tool} tidak dijalankan.",
+                args_redacted, started,
+            )
+            return None
+        try:
+            fresh_config = self._load_os_config_fresh(strict=True)
+            fresh = self._classify_os(tool, arguments, fresh_config)
+        except Exception as error:
+            await self._os_deny(
+                websocket, request_id, tool, tier, "error", "os_denied",
+                f"Kebijakan kendali OS berubah/rusak saat menunggu persetujuan "
+                f"({error}). Tool {tool} tidak dijalankan demi keamanan.",
+                args_redacted, started,
+            )
+            return None
+        if fresh["tier"] != tier or fresh["pattern"] != classification["pattern"]:
+            await self._os_deny(
+                websocket, request_id, tool, tier, "deny", "os_denied",
+                f"Rencana aksi tool {tool} berubah saat menunggu persetujuan, "
+                "jadi persetujuan lama hangus. Tool tidak dijalankan; minta "
+                "persetujuan baru untuk rencana yang baru.",
+                args_redacted, started,
+            )
+            return None
+        if not fresh_config["enabled"] or fresh["action"] == "deny":
+            reason = fresh["reason"]
+            await self._os_deny(
+                websocket, request_id, tool, tier, "deny", "os_denied",
+                f"Kebijakan kendali OS kini menolak tool {tool}"
+                + (f": {reason}" if reason else "")
+                + ". Tool tidak dijalankan.",
+                args_redacted, started,
+            )
+            return None
+        return {
+            "decision": decision,
+            "tier": tier,
+            "args_redacted": args_redacted,
+            "cacheable": False,
+        }
+
+    async def _handle_approval_decision(self, websocket: Any, request: Dict[str, Any]) -> None:
+        request_id = request.get("id")
+        approval_id = request.get("approval_id")
+        decision = request.get("decision")
+        entry = self._pending_approvals.get(approval_id) if isinstance(approval_id, str) else None
+        if entry is None or decision not in ("once", "always", "deny"):
+            await self._send_client(
+                websocket,
+                {
+                    "type": "approval_decision_result",
+                    "id": request_id,
+                    "ok": False,
+                    "error": "Persetujuan tidak ditemukan, sudah diputuskan, atau keputusan tidak valid.",
+                },
+            )
+            return
+        if entry.get("websocket") is not websocket:
+            # Only the socket that received the approval_request may answer it.
+            log("approval decision rejected: not the owning websocket")
+            await self._send_client(
+                websocket,
+                {
+                    "type": "approval_decision_result",
+                    "id": request_id,
+                    "ok": False,
+                    "error": "Persetujuan ini milik koneksi extension lain.",
+                },
+            )
+            return
+        if time.time() > float(entry.get("expires") or 0):
+            self._pending_approvals.pop(approval_id, None)
+            future = entry.get("future")
+            if future is not None and not future.done():
+                future.set_result({"decision": "deny", "source": "timeout"})
+            await self._send_client(
+                websocket,
+                {
+                    "type": "approval_decision_result",
+                    "id": request_id,
+                    "ok": False,
+                    "error": "Persetujuan sudah kedaluwarsa.",
+                },
+            )
+            return
+        if decision == "always" and not entry.get("allowAlways"):
+            # Stay pending: the user can still choose once/deny.
+            await self._send_client(
+                websocket,
+                {
+                    "type": "approval_decision_result",
+                    "id": request_id,
+                    "ok": False,
+                    "error": "Tool ini tidak boleh diizinkan permanen (allowAlways=false).",
+                },
+            )
+            return
+        self._pending_approvals.pop(approval_id, None)
+        future = entry.get("future")
+        if future is not None and not future.done():
+            future.set_result({"decision": decision, "source": "user"})
+        await self._send_client(
+            websocket,
+            {
+                "type": "approval_decision_result",
+                "id": request_id,
+                "ok": True,
+                "approval_id": approval_id,
+                "decision": decision,
+            },
+        )
+
+
+    async def _handle_revoke_always(self, websocket: Any, request: Dict[str, Any]) -> None:
+        """Revoke one alwaysAllow pattern from the extension UI (audited)."""
+        request_id = request.get("id")
+        pattern = request.get("pattern")
+        if not isinstance(pattern, str) or not pattern or len(pattern) > 500:
+            await self._send_client(websocket, {
+                "type": "os_config", "id": request_id, "ok": False,
+                "error": "pattern tidak valid.",
+                "config": self._os_config_wire(self._load_os_config_fresh()),
+            })
+            return
+        def _mutate(os_control: Dict[str, Any]) -> List[str]:
+            current = os_control.get("alwaysAllow")
+            entries = [i for i in current if isinstance(i, str)] if isinstance(current, list) else []
+            if pattern not in entries:
+                return []
+            os_control["alwaysAllow"] = [i for i in entries if i != pattern]
+            return ["alwaysAllow"]
+        try:
+            changed = await self._update_os_control(_mutate)
+        except (OSError, RuntimeError) as error:
+            await self._send_client(websocket, {
+                "type": "os_config", "id": request_id, "ok": False,
+                "error": f"Gagal mencabut pola: {error}",
+                "config": self._os_config_wire(self._load_os_config_fresh()),
+            })
+            return
+        if changed:
+            await self._audit(
+                tool="os_config", server=OS_SERVER_ID, tier=2, decision="once",
+                ok=True, ms=0, args={"revokedAlways": pattern[:200]},
+            )
+        await self._send_client(websocket, {
+            "type": "os_config", "id": request_id, "ok": True,
+            "config": self._os_config_wire(self._load_os_config_fresh()),
+        })
+
+    async def _handle_set_os_paused(self, websocket: Any, request: Dict[str, Any]) -> None:
+        request_id = request.get("id")
+        paused = request.get("paused")
+        if not isinstance(paused, bool):
+            await self._send_client(
+                websocket,
+                {
+                    "type": "os_paused",
+                    "id": request_id,
+                    "ok": False,
+                    "paused": self.os_paused,
+                    "error": "paused harus boolean.",
+                },
+            )
+            return
+        changed = paused != self.os_paused
+        self.os_paused = paused
+        if paused:
+            # Kill switch: approvals still waiting are denied right now, not
+            # left for a decision the user may no longer mean.
+            for approval_id, entry in list(self._pending_approvals.items()):
+                self._pending_approvals.pop(approval_id, None)
+                future = entry.get("future")
+                if future is not None and not future.done():
+                    future.set_result({"decision": "deny", "source": "paused"})
+        if changed:
+            await self._audit(
+                tool="os_paused",
+                server=OS_SERVER_ID,
+                tier=0 if paused else 2,
+                decision="paused" if paused else "once",
+                ok=True,
+                ms=0,
+                args={"paused": paused},
+            )
+        log(f"os control {'paused' if paused else 'resumed'} by extension")
+        await self._send_client(
+            websocket,
+            {"type": "os_paused", "id": request_id, "ok": True, "paused": self.os_paused},
+        )
+        await self.broadcast(self._connected_message())
+
+    async def _handle_set_os_config(self, websocket: Any, request: Dict[str, Any]) -> None:
+        request_id = request.get("id")
+        incoming = request.get("config")
+        allowed_keys = ("roots", "shellAllow", "appAllow", "screenshot", "input", "enabled")
+
+        async def _reject(message: str) -> None:
+            await self._send_client(
+                websocket,
+                {
+                    "type": "os_config",
+                    "id": request_id,
+                    "ok": False,
+                    "error": message,
+                    "config": self._os_config_wire(self._load_os_config_fresh()),
+                },
+            )
+
+        if not isinstance(incoming, dict):
+            await _reject("config harus berupa objek.")
+            return
+        unknown = [key for key in incoming if key not in allowed_keys]
+        if unknown:
+            await _reject(f"Kunci config tidak dikenal/tidak boleh diubah dari sini: {', '.join(map(str, unknown))}")
+            return
+        updates: Dict[str, Any] = {}
+        for key in ("roots", "shellAllow", "appAllow"):
+            if key not in incoming:
+                continue
+            value = incoming[key]
+            limit = 20 if key == "roots" else 100
+            max_len = 500 if key == "roots" else 200
+            if not isinstance(value, list) or len(value) > limit:
+                await _reject(f"{key} harus array berisi maksimal {limit} entri.")
+                return
+            cleaned: List[str] = []
+            for item in value:
+                if not isinstance(item, str) or not item.strip() or len(item) > max_len or "\x00" in item:
+                    await _reject(f"Entri {key} harus string 1-{max_len} karakter.")
+                    return
+                entry = item.strip()
+                if key == "roots" and not (
+                    re.match(r"^[A-Za-z]:[\\/]", entry)
+                    or entry.startswith("\\\\")
+                    or entry.startswith("/")
+                ):
+                    await _reject(f"roots harus path absolut: {entry}")
+                    return
+                if key in ("shellAllow", "appAllow") and re.search(r"[;&|<>`$\n\r]", entry):
+                    await _reject(f"Entri {key} mengandung karakter shell terlarang: {entry}")
+                    return
+                if entry not in cleaned:
+                    cleaned.append(entry)
+            updates[key] = cleaned
+        for key in ("screenshot", "input", "enabled"):
+            if key not in incoming:
+                continue
+            if not isinstance(incoming[key], bool):
+                await _reject(f"{key} harus boolean.")
+                return
+            updates[key] = incoming[key]
+
+        def _mutate(os_control: Dict[str, Any]) -> List[str]:
+            changed = []
+            for key, value in updates.items():
+                if os_control.get(key) != value:
+                    os_control[key] = value
+                    changed.append(key)
+            return changed
+
+        try:
+            changed = await self._update_os_control(_mutate)
+        except (OSError, RuntimeError) as error:
+            await _reject(f"Gagal menyimpan config: {error}")
+            return
+        if changed:
+            await self._audit(
+                tool="os_config",
+                server=OS_SERVER_ID,
+                tier=2,
+                decision="once",
+                ok=True,
+                ms=0,
+                # Keys and counts only: root paths stay out of the audit log.
+                args={
+                    "changed": changed,
+                    "counts": {
+                        key: len(updates[key])
+                        for key in changed
+                        if isinstance(updates.get(key), list)
+                    },
+                },
+            )
+            log(f"os config updated from extension: {', '.join(changed)}")
+        await self._send_client(
+            websocket,
+            {
+                "type": "os_config",
+                "id": request_id,
+                "ok": True,
+                "config": self._os_config_wire(self._load_os_config_fresh()),
+            },
+        )
+        if changed:
+            await self.broadcast(self._connected_message())
 
     async def broadcast(self, message: Dict[str, Any]) -> None:
         async with self._client_lock:
@@ -725,6 +1666,18 @@ class Bridge:
         limiter = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
 
         async def _run(request: Dict[str, Any]) -> None:
+            # Approval decisions and the OS kill switch must never queue behind
+            # tool calls that are themselves waiting for approval: with the
+            # limiter full of waiting calls, the decision that would free one
+            # could otherwise deadlock until every approval timed out.
+            if request.get("type") in ("approval_decision", "set_os_paused"):
+                try:
+                    await self._handle_request(websocket, request)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
+                    log(f"request handler error: {error}")
+                return
             async with limiter:
                 try:
                     await self._handle_request(websocket, request)
@@ -791,6 +1744,15 @@ class Bridge:
         token = self._client_tokens.pop(key, None)
         if token is not None:
             self._last_calls.pop(token, None)
+        # An approval belongs to the socket that asked for it: when that
+        # socket goes away the pending approval is denied, never left to be
+        # answered by whoever connects next.
+        for approval_id, entry in list(self._pending_approvals.items()):
+            if entry.get("websocket") is websocket:
+                self._pending_approvals.pop(approval_id, None)
+                future = entry.get("future")
+                if future is not None and not future.done():
+                    future.set_result({"decision": "deny", "source": "disconnect"})
 
     async def _handle_request(self, websocket: Any, request: Dict[str, Any]) -> None:
         request_id = request.get("id")
@@ -837,11 +1799,46 @@ class Bridge:
                     "alive": any(server.alive for server in self.servers.values()),
                     "tools": self._catalog,
                     "servers": self._server_status(),
+                    "os": self._os_summary(),
                 }
             except (OSError, RuntimeError) as error:
                 response = {"type": "mcp_status", "id": request_id, "ok": False, "alive": False, "error": str(error)}
             await self._send_client(websocket, response)
             await self.broadcast(self._connected_message())
+        elif kind == "approval_decision":
+            await self._handle_approval_decision(websocket, request)
+        elif kind == "set_os_paused":
+            await self._handle_set_os_paused(websocket, request)
+        elif kind == "get_os_config":
+            await self._send_client(
+                websocket,
+                {
+                    "type": "os_config",
+                    "id": request_id,
+                    "ok": True,
+                    "config": self._os_config_wire(self._load_os_config_fresh()),
+                },
+            )
+        elif kind == "revoke_always_pattern":
+            await self._handle_revoke_always(websocket, request)
+        elif kind == "set_os_config":
+            await self._handle_set_os_config(websocket, request)
+        elif kind == "audit_tail":
+            limit = request.get("limit", 50)
+            if isinstance(limit, bool) or not isinstance(limit, int):
+                limit = 50
+            limit = max(1, min(limit, 200))
+            entries, chain_ok = await asyncio.to_thread(self._read_audit_tail, limit)
+            await self._send_client(
+                websocket,
+                {
+                    "type": "audit_tail",
+                    "id": request_id,
+                    "ok": True,
+                    "entries": entries,
+                    "chainOk": chain_ok,
+                },
+            )
         elif kind == "add_server":
             await self._change_server(websocket, request, remove=False)
         elif kind == "remove_server":
@@ -866,6 +1863,22 @@ class Bridge:
                 websocket,
                 {"type": "error", "id": request_id, "error": f"Unknown bridge request: {kind}"},
             )
+
+    def _replay_lookup(
+        self, client_key: int, sig: Optional[str], replay_ttl: float, request: Dict[str, Any]
+    ) -> Optional[Dict[str, Any]]:
+        """Cached response for a consecutive identical call, or None."""
+        if request.get("force") is True or not sig:
+            return None
+        last = self._last_calls.get(client_key)
+        if (
+            last
+            and last.get("sig") == sig
+            and time.time() - last.get("at", 0) <= replay_ttl
+        ):
+            cached = dict(last.get("response") or {})
+            return cached or None
+        return None
 
     async def _call_tool(self, websocket: Any, request: Dict[str, Any]) -> None:
         request_id = request.get("id")
@@ -894,6 +1907,12 @@ class Bridge:
         # call seconds apart is a re-render replay, while the same call later is real
         # work. A caller that really wants the work redone sends "force": true, and
         # two sockets are never answered from each other's results.
+        #
+        # OS tools are the exception that proves the rule: the policy gate runs
+        # BEFORE the replay cache, and only auto tier 0/1 results may be cached
+        # or answered from cache. A tier >= 2 call (approval or always-allowed)
+        # always executes fresh after a fresh decision - a cached result must
+        # never answer a new OS action without new approval.
         turn = request.get("turn")
         if isinstance(turn, str):
             turn = turn.strip() or None
@@ -916,47 +1935,33 @@ class Bridge:
         now = time.time()
         for stale_key in [k for k, v in self._last_calls.items() if now - v.get("at", 0) > DUPLICATE_CALL_TTL]:
             self._last_calls.pop(stale_key, None)
-        last = self._last_calls.get(client_key)
-        if (
-            request.get("force") is not True
-            and sig
-            and last
-            and last.get("sig") == sig
-            and now - last.get("at", 0) <= replay_ttl
-        ):
-            cached = dict(last.get("response") or {})
-            if cached:
-                cached["id"] = request_id
-                cached["duplicate"] = True
-                await self._send_client(websocket, cached)
-                log(f"<- {name} (repeated identical call - answered from the previous result)")
-                return
-        # Any different call breaks the chain, so an ordinary repeat after real work
-        # still runs for real.
-        self._last_calls.pop(client_key, None)
         server, tool_name = self._resolve_tool(name)
         # Isolation: the extension states which server is selected. The bridge refuses to
         # run a tool that belongs to any other server (requests without the field keep
-        # the old behaviour).
+        # the old behaviour). The "os" server is exempt: os_* tools may run whatever
+        # target is selected, because OS control is a bridge-level capability gated
+        # by policy + approval, not a per-target tool. The exemption is one-way -
+        # selecting "os" does not unlock vscode/roblox/memory tools.
         allowed = request.get("server")
-        if isinstance(allowed, str) and allowed:
-            if server is None and "/" not in name:
-                allowed_server = self.servers.get(allowed)
-                if allowed_server and allowed_server.alive and any(t["name"] == name for t in allowed_server.tools):
-                    server, tool_name = allowed_server, name
-            if server is not None and server.server_id != allowed:
-                await self._send_client(
-                    websocket,
-                    {
-                        "type": "tool_result",
-                        "id": request_id,
-                        "ok": False,
-                        "kind": "unknown_tool",
-                        "error": f"MCP tool not available for the selected server: {name}",
-                    },
+        if isinstance(allowed, str) and allowed and server is None and "/" not in name:
+            allowed_server = self.servers.get(allowed)
+            if allowed_server and allowed_server.alive and any(t["name"] == name for t in allowed_server.tools):
+                server, tool_name = allowed_server, name
+        if server is None:
+            if name.startswith("os_") or name.startswith("os/"):
+                # An os_* attempt against a missing/offline os server is still
+                # an OS-control attempt: audit it, then refuse.
+                bare_name = name.split("/", 1)[-1]
+                await self._audit(
+                    tool=bare_name,
+                    server=OS_SERVER_ID,
+                    tier=None,
+                    decision="error",
+                    ok=False,
+                    ms=0,
+                    args=self._redact_args_safe(bare_name, arguments),
                 )
-                return
-        if not server:
+            self._last_calls.pop(client_key, None)
             await self._send_client(
                 websocket,
                 {
@@ -968,6 +1973,101 @@ class Bridge:
                 },
             )
             return
+        if server.server_id == OS_SERVER_ID:
+            gate = await self._os_gate(websocket, request_id, tool_name, arguments)
+            if gate is None:
+                # A refused OS call still breaks the replay chain.
+                self._last_calls.pop(client_key, None)
+                return
+            if gate["cacheable"]:
+                cached = self._replay_lookup(client_key, sig, replay_ttl, request)
+                if cached is not None:
+                    cached["id"] = request_id
+                    cached["duplicate"] = True
+                    await self._audit(
+                        tool=tool_name,
+                        server=OS_SERVER_ID,
+                        tier=gate["tier"],
+                        decision="auto",
+                        ok=True,
+                        ms=0,
+                        args=gate["args_redacted"],
+                    )
+                    await self._send_client(websocket, cached)
+                    log(f"<- {name} (repeated identical call - answered from the previous result)")
+                    return
+            # Executing for real breaks the previous chain; _dispatch_tool
+            # re-stores this call only when it is cacheable (auto tier 0/1).
+            self._last_calls.pop(client_key, None)
+            started = time.monotonic()
+            try:
+                ok = await self._dispatch_tool(
+                    websocket, request_id, name, server, tool_name, arguments,
+                    timeout_seconds, sig, client_key, cache_result=gate["cacheable"],
+                )
+            except asyncio.CancelledError:
+                await self._audit(
+                    tool=tool_name,
+                    server=OS_SERVER_ID,
+                    tier=gate["tier"],
+                    decision=gate["decision"],
+                    ok=False,
+                    ms=(time.monotonic() - started) * 1000,
+                    args=gate["args_redacted"],
+                )
+                raise
+            await self._audit(
+                tool=tool_name,
+                server=OS_SERVER_ID,
+                tier=gate["tier"],
+                decision=gate["decision"],
+                ok=ok,
+                ms=(time.monotonic() - started) * 1000,
+                args=gate["args_redacted"],
+            )
+            return
+        if isinstance(allowed, str) and allowed and server.server_id != allowed:
+            self._last_calls.pop(client_key, None)
+            await self._send_client(
+                websocket,
+                {
+                    "type": "tool_result",
+                    "id": request_id,
+                    "ok": False,
+                    "kind": "unknown_tool",
+                    "error": f"MCP tool not available for the selected server: {name}",
+                },
+            )
+            return
+        cached = self._replay_lookup(client_key, sig, replay_ttl, request)
+        if cached is not None:
+            cached["id"] = request_id
+            cached["duplicate"] = True
+            await self._send_client(websocket, cached)
+            log(f"<- {name} (repeated identical call - answered from the previous result)")
+            return
+        # Any different call breaks the chain, so an ordinary repeat after real work
+        # still runs for real.
+        self._last_calls.pop(client_key, None)
+        await self._dispatch_tool(
+            websocket, request_id, name, server, tool_name, arguments,
+            timeout_seconds, sig, client_key, cache_result=True,
+        )
+
+    async def _dispatch_tool(
+        self,
+        websocket: Any,
+        request_id: Any,
+        name: str,
+        server: MCPServer,
+        tool_name: str,
+        arguments: Dict[str, Any],
+        timeout_seconds: float,
+        sig: Optional[str],
+        client_key: int,
+        cache_result: bool,
+    ) -> bool:
+        """Run one resolved tool call and send its tool_result. Returns ok."""
         call_id = request_id if request_id is not None else f"{tool_name}-{int(time.time() * 1000)}"
         self.hub.begin(call_id, name, server=server.server_id)
         # Every begun call must be finalised exactly once. A websocket drop cancels
@@ -1006,7 +2106,7 @@ class Bridge:
             else:
                 response = {"type": "tool_result", "id": request_id, "ok": True, "text": text, "images": images}
                 await self._send_client(websocket, response)
-                if sig:
+                if sig and cache_result:
                     self._last_calls[client_key] = {
                         "sig": sig,
                         "at": time.time(),
@@ -1014,7 +2114,12 @@ class Bridge:
                     }
             end_ok = not result.get("isError")
             end_extra = {"chars": len(text)}
-            log(f"<- {name} ({text[:120].replace(chr(10), ' ')})")
+            if server.server_id == OS_SERVER_ID:
+                # OS results can be clipboard text, typed text or file content:
+                # never write them to the bridge log, only their size.
+                log(f"<- {name} ({len(text)} chars, {len(images)} image(s))")
+            else:
+                log(f"<- {name} ({text[:120].replace(chr(10), ' ')})")
         except (asyncio.TimeoutError, RuntimeError, OSError, ValueError) as error:
             message = str(error)
             if isinstance(error, asyncio.TimeoutError) and not message:
@@ -1058,6 +2163,7 @@ class Bridge:
             log(f"<- {name} UNEXPECTED: {message[:MAX_LOG_CHARS]}")
         finally:
             self.hub.end(call_id, ok=end_ok, **end_extra)
+        return end_ok
 
     def _resolve_tool(self, name: str) -> Tuple[Optional[MCPServer], str]:
         if "/" in name:
@@ -1134,7 +2240,7 @@ class Bridge:
         server_id = request.get("server_id")
         if (
             not isinstance(server_id, str)
-            or server_id in ("roblox", "vscode", "memory")
+            or server_id in PROTECTED_SERVER_IDS
             or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", server_id)
         ):
             await self._send_client(
@@ -1222,7 +2328,7 @@ async def _process_running(image_name: str) -> Optional[bool]:
     except Exception:
         return None
 
-def _build_stream_app(hub: "EventHub") -> Any:
+def _build_stream_app(hub: "EventHub", bridge: Optional["Bridge"] = None) -> Any:
     """Build the progress app without binding a port.
 
     Kept apart from ``_start_stream_server`` so a test can inspect the route table
@@ -1284,10 +2390,10 @@ def _build_stream_app(hub: "EventHub") -> Any:
         headers = {}
         if origin and _origin_allowed(origin):
             headers = {"Access-Control-Allow-Origin": origin, "Vary": "Origin"}
-        return web.json_response(
-            {"version": BRIDGE_VERSION, **hub.snapshot()},
-            headers=headers,
-        )
+        payload = {"version": BRIDGE_VERSION, **hub.snapshot()}
+        if bridge is not None:
+            payload["os"] = bridge._os_summary()
+        return web.json_response(payload, headers=headers)
 
     async def index(request: Any) -> Any:
         return web.Response(text=INDEX_HTML, content_type="text/html")
@@ -1300,7 +2406,7 @@ def _build_stream_app(hub: "EventHub") -> Any:
     return app
 
 
-async def _start_stream_server(hub: "EventHub") -> Any:
+async def _start_stream_server(hub: "EventHub", bridge: Optional["Bridge"] = None) -> Any:
     """Plain HTTP side channel so progress can be watched while a call is still running.
 
     GET /events (SSE, also /stream) replays the recent backlog then streams live frames;
@@ -1309,7 +2415,7 @@ async def _start_stream_server(hub: "EventHub") -> Any:
     """
     from aiohttp import web
 
-    runner = web.AppRunner(_build_stream_app(hub), access_log=None)
+    runner = web.AppRunner(_build_stream_app(hub, bridge), access_log=None)
     await runner.setup()
     site = web.TCPSite(runner, STREAM_HOST, STREAM_PORT)
     await site.start()
@@ -1352,7 +2458,7 @@ async def run() -> None:
     log(f"{listening_msg} - load the extension and open a supported AI chat")
     stream_runner = None
     try:
-        stream_runner = await _start_stream_server(bridge.hub)
+        stream_runner = await _start_stream_server(bridge.hub, bridge)
     except Exception as error:  # never let the side channel stop the bridge
         log(f"progress channel disabled: {type(error).__name__}: {error}")
     loop = asyncio.get_running_loop()

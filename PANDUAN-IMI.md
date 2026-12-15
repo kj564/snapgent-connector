@@ -11,10 +11,13 @@ dipertahankan.
   lokal lewat bridge: **VS Code** (baca/tulis file, terminal, git — seperti
   Cursor) dan **Roblox Studio** (baca/edit script, `execute_luau`, playtest
   lewat MCP resmi Studio).
-- Ini **bukan** OpenClaw full OS control: tidak ada kontrol mouse/keyboard,
-  tidak bisa membuka aplikasi sembarangan. Yang bisa diakses hanya MCP
-  target yang kamu pilih di bar (VS Code / Roblox Studio / server lain yang
-  kamu daftarkan sendiri).
+- **v4.4.0: kendali penuh seperti OpenClaw, sepenuhnya lokal via tab.**
+  Selain target VS Code/Roblox, ada server OS lokal (`os_mcp.py`, 18 tool
+  `os_*`): info sistem, proses, buka aplikasi, clipboard, screenshot,
+  file di luar workspace, shell, klik/ketik. Semua lewat approval
+  bertier di bar/popup + audit log + tombol Pause. Tanpa Cloudflare,
+  relay, daemon, atau Tailscale; tab muse.ai terbuka adalah syaratnya
+  (kamu setuju: "gapapa membuka tab"). Detail di bagian v4.4.0 di bawah.
 - Kenapa harus pakai extension ini, tidak bisa direct? Dua batas
   terverifikasi (15 Des 2026):
   1. Bridge menolak koneksi WebSocket dari origin halaman web biasa
@@ -34,10 +37,12 @@ dipertahankan.
 
 ```
 snapgent-extension/   <- Load unpacked folder ini di Chrome
-bridge.py             <- bridge lokal (sudah termasuk patch Roblox)
+bridge.py             <- bridge lokal (policy gate approval + audit OS)
+os_policy.py          <- klasifikasi tier approval kendali OS
+os_mcp.py             <- MCP server kendali OS (18 tool os_*, stdlib)
 vscode_mcp.py         <- MCP server VS Code
 memory_mcp.py         <- MCP server memory (punyamu, dipertahankan)
-setup-config.ps1      <- deteksi VS Code + memory + Roblox StudioMCP.exe
+setup-config.ps1      <- deteksi VS Code + memory + OS + Roblox StudioMCP.exe
 start.bat             <- jalankan ini untuk menyalakan bridge
 tests/                <- smoke test provider Muse
 skills/               <- skill snapgent-mcp-connect (playbook connect MCP)
@@ -51,18 +56,18 @@ terinstall di laptop (dari python.org, centang "Add to PATH"; matikan
 alias Store untuk python.exe/python3.exe bila perlu). `start.bat` akan
 menginstall `websockets` + `aiohttp` otomatis bila belum ada.
 
-Kalau kamu extract zip ini menimpa folder Snapgent lamamu yang masih ada
-`bridge.exe`-nya: **rename `bridge.exe` jadi `bridge.exe.bak` dulu**.
-`start.bat` memilih `bridge.exe` lebih dulu, dan exe lama itu tidak punya
-patch Roblox (status Studio) maupun patch keamanan bridge.py. Tanpa exe,
-jalur Python yang jalan. `vscode_mcp.exe` boleh tetap ada.
+Sejak v4.4.0 `start.bat` **memprioritaskan `bridge.py`**; `bridge.exe`
+lama hanya fallback bila Python tidak ada, dengan peringatan kendali OS +
+approval tidak tersedia di exe lama (audit REA: exe lama tanpa gate
+keamanan terbaru). Rename `bridge.exe` jadi `bridge.exe.bak` tetap
+disarankan supaya tidak ada keraguan jalur mana yang jalan.
 
 ## Langkah install (sekali saja)
 
 1. Extract zip ke folder tetap, misal `C:\Users\<kamu>\snapgent-muse\`.
 2. Chrome → `chrome://extensions` → nyalakan **Developer mode** →
    **Load unpacked** → pilih folder `snapgent-extension` di dalam hasil
-   extract. Extension **NexusAgent** versi 4.3.0 harus muncul.
+   extract. Extension **NexusAgent** versi 4.4.0 harus muncul.
    - Kalau sebelumnya sudah ada NexusAgent versi lama: hapus dulu yang
      lama, atau klik tombol reload di kartunya setelah menimpa foldernya,
      supaya provider Muse ikut termuat.
@@ -317,25 +322,74 @@ tidak support HTTP MCP. Detail + delta optimalisasi ada di
 jalan `bridge.py`/`vscode_mcp.py` dari zip ini.
 
 
-## Arah v2: daemon outbound relay (tanpa Tailscale)
+## v4.4.0: kendali penuh OpenClaw-level, sepenuhnya lokal via tab
 
-Kamu mau kebebasan penuh seperti Tailscale tapi tidak mau install
-Tailscale. Desain v2 yang disepakati (belum dibangun di v4.3.0 ini):
+Keputusanmu 15 Des 2026: tidak ada Cloudflare/relay/daemon/Tailscale,
+membuka tab tidak masalah, yang diinginkan optimalisasi + kendali penuh
+seperti OpenClaw. Itu yang dibangun di v4.4.0.
 
-- **Daemon kecil di laptop** (tray app Windows) yang *dial-out*
-  WebSocket ke relay (mis. Cloudflare Worker + Durable Object), jadi
-  tidak ada port masuk, tidak perlu Tailscale/VPN, tembus NAT.
-- **Auth**: pairing sekali pakai (kode di laptop dimasukkan di chat),
-  token per-device yang bisa di-revoke dari laptop maupun chat,
-  relay hanya meneruskan frame terenkripsi/tertanda-tangan, tidak
-  menyimpan isi tool call.
-- **Allowlist workspace**: daemon hanya boleh baca/tulis di folder
-  yang kamu pilih; terminal dibatasi command allowlist + approval
-  untuk command destruktif; target Roblox lewat Studio MCP lokal
-  yang sama seperti sekarang.
-- **Approval & revoke**: tool berisiko (tulis file, terminal, publish)
-  minta approval; tombol Stop/revoke di tray mematikan sesi seketika;
-  log lokal semua tool call yang pernah jalan.
-- Hasilnya buat ipayy: tool call native terstruktur tanpa scraping
-  DOM muse.ai dan tanpa suntik hasil ke chat — jalur paling optimal,
-  dengan Snapgent v4.3.0 ini sebagai v1 yang sudah jalan duluan.
+### Yang baru
+
+- **Auto-start**: chat kosong di muse.ai/meta.ai langsung mulai sendiri
+  saat bridge + target siap, tanpa klik Start. Toggle **Auto-start
+  agent** di popup (default nyala). Chat yang sudah berisi tidak pernah
+  disuntik bootstrap.
+- **Anti-putus**: bridge mati/dinyalakan di tengah sesi → bar jujur
+  ("Menyambung ulang…" / "Bridge mati — jalankan start.bat") dan sambung
+  ulang sendiri tanpa refresh tab, termasuk setelah service worker
+  Chrome tersuspend.
+- **Kendali OS lokal** (server `os`, 18 tool `os_*`, selalu tersedia di
+  samping target VS Code/Roblox): info sistem, daftar proses/jendela,
+  buka aplikasi, clipboard baca/tulis, screenshot, daftar/baca/tulis/
+  pindah/hapus-ke-Recycle-Bin file di folder yang kamu izinkan, shell,
+  klik/ketik/tombol, matikan proses.
+- **Approval bertier** di bar dan popup: baca aman + allowlist jalan
+  sendiri; shell/app di luar allowlist, overwrite, baca clipboard,
+  screenshot, klik/ketik, matikan proses minta izin per aksi
+  (Izinkan sekali / Selalu untuk pola ini / Tolak, kedaluwarsa =
+  tolak); hapus file selalu izin per aksi dan hanya ke Recycle Bin;
+  file sensitif (`.env`, kredensial, kunci privat), path di luar
+  folder izin, dan shell destruktif ditolak selalu.
+- **Screenshot dan input klik/ketik default mati.** Nyalakan toggle-nya
+  di popup bila mau; tetap approval per aksi.
+- **Pause kendali OS** di popup adalah kill switch: semua tool OS
+  ditolak seketika sampai kamu lanjutkan.
+- **Audit log** `logs/audit.jsonl` berantai hash: setiap keputusan
+  tercatat, isi clipboard/teks/file/token tidak pernah masuk. Popup
+  bagian Lanjutan menampilkan entri terakhir + status rantai.
+- **Pola "selalu"** terlihat di popup dan bisa dicabut satu klik.
+  Config ditulis atomik dengan `config.json.bak` cadangan.
+
+### Update dari v4.3.0
+
+1. Tutup bridge lama (Ctrl+C di jendela start.bat), backup `config.json`.
+2. Extract zip v4.4.0 di `D:\LOL\Downloads\`, pilih Replace.
+3. Jalankan `start.bat` — ia mendaftarkan server `os` dan membuat
+   `osControl` default hanya bila belum ada: folder izin Documents +
+   Downloads, shellAllow `git status`/`git diff`, appAllow
+   notepad/explorer/code, screenshot/input mati. Config lamamu tidak
+   ditimpa.
+4. Reload NexusAgent di `chrome://extensions`, pastikan versi **4.4.0**
+   dan popup menulis `bridge v3.10.0+muse-os`.
+5. Uji aman pertama: buka chat kosong muse.ai (harus auto-start), minta
+   "cek info sistem laptopku" (tanpa approval), lalu minta perintah
+   shell di luar allowlist (kartu approval harus muncul; coba Tolak
+   dulu), terakhir tekan Pause dan pastikan tool OS ditolak.
+
+### Batas jujur
+
+- Agent hidup selama tab terbuka dan bridge jalan. Tab tutup/laptop
+  sleep = tangan lepas. Always-on tanpa tab butuh relay/daemon yang
+  kamu tolak; desainnya disimpan sebagai opsi masa depan di
+  `ARSITEKTUR-OPENCLAW-LEVEL.md` §10.
+- Shell bukan sandbox: perintah yang kamu approve tetap bisa merusak.
+  Approval menampilkan perintah persis; baca sebelum Izinkan.
+- Screenshot/input/clipboard/shell Windows asli belum terverifikasi di
+  laptopmu sampai kamu uji; kode Windows-nya stdlib `ctypes` dan baru
+  teruji logika + simulasi di Linux.
+- Studi OpenClaw: repo `openclaw/openclaw` commit `a35f273` (MIT)
+  dipelajari pola arsitekturnya; REA 7.1.0 terverifikasi sehat tetapi
+  analisis REA langsung ke source repo terblokir ruang clone + cek
+  risiko eksekusi, jadi temuan berasal dari file root + docs resmi.
+  Detail jujurnya di `ARSITEKTUR-OPENCLAW-LEVEL.md` §1.1. Tidak ada
+  kode/branding OpenClaw yang disalin.
