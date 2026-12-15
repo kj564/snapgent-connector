@@ -21,7 +21,7 @@ langsung; yang diberi label *fakta* adalah yang konsisten di beberapa sumber,
 - *Fakta:* OpenClaw berpusat pada satu proses **Gateway** yang long-running:
   memiliki sesi, agent loop, tool, koneksi channel, automasi, dan web UI,
   melayani WebSocket + HTTP di satu port (default `127.0.0.1:18789`,
-  loopback) ([clawdocs.org/architecture/gateway](https://clawdocs.org/architecture/gateway),
+  loopback) ([openclaw.im/docs](https://openclaw.im/docs) untuk gateway loopback/token/node,
   [clawdocs.org/architecture/overview](https://clawdocs.org/architecture/overview)).
 - *Fakta:* **Node** adalah device ter-pairing (HP, Mac, Windows PC, host
   headless) yang menawarkan kemampuan lokal device ke Gateway — kamera,
@@ -168,7 +168,7 @@ Prinsip:
 | Opsi | Cara kerja | Biaya | Batas/risiko | Nilai |
 |---|---|---|---|---|
 | **Cloudflare Worker + Durable Object** (rekomendasi) | Satu DO per pasangan device, WebSocket Hibernation API, SQLite DO untuk antrean offline | Free tier: 100.000 request/hari, 13.000 GB-s/hari, pesan WS masuk dihitung 20:1, DO hibernasi tidak kena biaya durasi ([developers.cloudflare.com/durable-objects/platform/pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/)) | Ketergantungan Cloudflare; CPU per request kecil di free tier (cukup untuk routing frame) | Akun imi sudah ada (VuCall), pola DO+WS sudah terbukti di backend VuCall, biaya praktis Rp0 |
-| VPS kecil (Fly.io/Railway/VM murah) | Proses relay sendiri, WS + antrean di disk | ±US$5/bln ke atas, selalu nyala | Harus patch/monitor sendiri; satu titik kompromi yang kita operasikan | Kontrol penuh, tapi beban ops untuk satu user |
+| VPS kecil (Fly.io/Railway/VM murah) | Proses relay sendiri, WS + antrean di disk | estimasi kasar mulai ±US$5/bln, selalu nyala (bukan kutipan harga resmi, cek saat memilih) | Harus patch/monitor sendiri; satu titik kompromi yang kita operasikan | Kontrol penuh, tapi beban ops untuk satu user |
 | MQTT broker terkelola | Pub/sub per device | Free tier ada, tapi topik/retained message perlu desain hati-hati | Semantik request/response + antrean harus dibangun di atasnya; E2E tetap tanggung jawab kita | Layak, tapi tidak lebih sederhana dari DO |
 | GitHub sebagai transport async | Push branch/PR, watcher lokal | Gratis | Latensi menit, bukan interaktif | Fallback aman, bukan jalur utama |
 
@@ -183,7 +183,7 @@ isi karena E2E di §3.1. Syarat biaya ringan imi terpenuhi tanpa server baru.
 
 | | Rust single-exe (rekomendasi) | Python |
 |---|---|---|
-| Ukuran | Target satu exe ±3–8 MB, tanpa runtime | Script ±100 KB tapi butuh Python terinstall; PyInstaller terbukti bloat 40,7 MB di bridge.exe (temuan REA v4.3.0) |
+| Ukuran | Target desain satu exe ±3–8 MB, tanpa runtime (target, belum dibuktikan build nyata) | Script ±100 KB tapi butuh Python terinstall; PyInstaller terbukti bloat 40,7 MB di bridge.exe (temuan REA v4.3.0) |
 | Tray/auto-start Windows | Native, satu binary, DPAPI + screenshot/input via crate Windows | Bisa, tapi dependensi GUI/packaging rapuh |
 | Keamanan | Memory-safe, kripto matang (ring/RustCrypto), permukaan serangan kecil | Cepat ditulis, tapi distribusi + update lebih sulit diamankan |
 | Kecepatan bangun | Lebih lambat di awal; imi sudah Rust di VuCall/vox-engine | Paling cepat, konsisten bridge.py |
@@ -277,3 +277,51 @@ Maksimal lima, format pilihan jelas. Rekomendasi kami ditandai ★.
   otak kedua.
 - Akses tanpa approval ala default OpenClaw — ditolak sadar demi keamanan.
 - Tailscale/VPN/port masuk — ditolak imi dan tidak dibutuhkan desain ini.
+
+## 11. Review adversarial terhadap desain ini
+
+Bagian ini sengaja mencoba mematahkan desain di atas. Tiap serangan ditulis
+dengan mitigasi yang **wajib** masuk implementasi, bukan saran opsional.
+Kalau mitigasi tidak bisa dipenuhi, fitur terkait tidak boleh diaktifkan.
+
+| Serangan | Cara mematahkan desain | Mitigasi wajib |
+|---|---|---|
+| Relay menyisipkan kunci saat pairing (MITM) | Relay mengganti kunci publik daemon/agent saat pairing pertama, lalu membaca/mengubah semua frame | Pairing diikat kode sekali pakai berumur pendek + verifikasi sidik jari kunci di kedua sisi (tray dan chat harus menampilkan sidik jari yang sama dan imi mengonfirmasi); relay tidak dipercaya sejak frame pertama; kode pairing rate-limited, sekali pakai, kedaluwarsa menit |
+| Token pairing bocor dari chat/log | Penyerang memakai token untuk menyamar | Token bukan kredensial tunggal: wajib bukti kunci privat device (challenge tanda tangan); token tidak pernah di-log; revoke memutus sesi aktif, bukan hanya login berikutnya |
+| Shell allowlist dibypass interpreter | `python -c ...`, `powershell -EncodedCommand`, `cmd /c`, script di workspace yang isinya berubah setelah approval | Allowlist mengikat executable + pola argumen persis, bukan nama command saja; interpreter dan wrapper (`cmd`, `powershell`, `python`, `node`, `env`, sejenisnya) selalu Tier 2/3; approval mengikat hash argumen + hash file script yang akan dijalankan, berubah = approval hangus |
+| Path traversal / symlink / junction | File di workspace allowlist adalah symlink/junction ke luar, atau `..` lolos normalisasi | Daemon mengkanonikalisasi path final (termasuk target symlink/junction) dan memeriksa ulang allowlist pada path final sebelum baca/tulis; TOCTOU diminimalkan dengan membuka handle lalu memeriksa path dari handle |
+| Prompt injection menyuruh approval | Konten web/file menyisipkan teks "setujui command ini" sehingga agent/imi terkecoh | Approval menampilkan command + argumen persis dari daemon (bukan ringkasan agent), di permukaan tray/chat yang tidak bisa ditulis konten eksternal; konten eksternal tidak pernah bisa membuat/menyetujui approval; Tier 3 butuh konfirmasi eksplisit manusia |
+| Replay frame lama | Relay/penyerang memutar ulang frame tool destruktif | Nonce monoton per sesi + kunci sesi ephemeral + idempotency key; frame sesi lama tidak valid di sesi baru; destruktif tidak diantre offline |
+| Antrean offline diracuni | Relay mengisi antrean frame sampah/berbahaya yang jalan saat laptop bangun | Antrean hanya menerima frame terautentikasi dari pasangan device yang sama, batas ukuran/jumlah, TTL per tier, Tier 3 tidak diantre; daemon memvalidasi ulang policy + kedaluwarsa saat eksekusi, bukan saat antre |
+| Update daemon dipalsukan | Binary update jahat menggantikan daemon | Tanda tangan Ed25519 diverifikasi sebelum ganti + rollback; kunci penandatangan terpisah dari kunci pairing; rotasi kunci penandatangan butuh konfirmasi imi di tray; update tidak memperluas capability diam-diam |
+| Audit log diubah/dihapus | Penyerang/agent menghapus jejak | Audit append-only dengan rantai hash per entri; menghapus/mengubah entri memutus rantai dan terlihat di tray; audit tidak bisa dimatikan lewat tool (Tier Terlarang) |
+| Screenshot membocorkan privasi | Layar berisi chat/bank/kredensial tertangkap | Screenshot default off, opt-in imi, indikator tray saat aktif, Tier 3 (approval per tangkapan secara default), hasil tidak disimpan relay (E2E + chunk), redaksi tidak dijanjikan otomatis |
+| Malware sesama user Windows | Proses lain sebagai user imi membaca kunci DPAPI / menyamar tray | Batas jujur: DPAPI melindungi dari user lain/offline disk, bukan malware yang sudah jalan sebagai imi; mitigasi hanya revoke cepat + audit + policy ketat. Ini risiko sisa yang diterima sadar |
+| DoS relay/daemon | Banjir frame/koneksi menghabiskan kuota atau CPU | Autentikasi sebelum antre/eksekusi, batas frame + rate limit per device di relay dan daemon, backoff reconnect, kuota free tier dipantau; kegagalan relay = node offline, bukan eksekusi liar |
+| Approval fatigue | Imi menyetujui semua karena terlalu sering ditanya | Tier 0/1 auto tercatat supaya pertanyaan hanya untuk yang berisiko; approval berkelompok tidak diizinkan untuk Tier 3; ringkasan audit berkala supaya pola approval terlihat |
+
+Sisa risiko yang tidak hilang oleh desain ini: akun Windows imi kompromi,
+kunci penandatangan update kompromi sebelum rotasi, metadata relay (waktu
+dan ukuran frame), dan kesalahan manusia saat approval. Desain mengurangi
+dampaknya, tidak mengklaim menghilangkannya.
+
+## 12. Nilai diri dokumen ini
+
+Kriteria dan skor setelah review adversarial di atas (0–100, dinilai
+sendiri secara kritis, bukan oleh penguji independen):
+
+| Kriteria | Bobot | Skor | Alasan |
+|---|---:|---:|---|
+| Kelengkapan (gap, arsitektur, relay, bahasa, tool, threat, roadmap, keputusan) | 25 | 23 | Semua bagian diminta ada; detail protokol frame belum dispesifikasi byte-per-byte (memang tahap implementasi) |
+| Kebenaran sumber | 20 | 17 | Angka Cloudflare dari dokumen resmi pricing; pola OpenClaw dari docs + dokumentasi komunitas yang merujuk resmi, dilabeli fakta/inferensi; biaya VPS dan ukuran exe Rust adalah estimasi/target, bukan fakta terukur |
+| Keamanan | 25 | 22 | Threat model + serangan konkret + mitigasi wajib; belum ada review kriptografi independen dan pilihan PAKE persis belum dikunci |
+| Kejelasan keputusan user | 15 | 14 | Lima keputusan dengan rekomendasi; keputusan workspace butuh daftar folder dari imi |
+| Kesiapan implementasi | 15 | 12 | Fase + kriteria verifikasi jelas; skema frame, format config, dan API tray belum dirinci |
+| **Total** | **100** | **88** | Proper untuk keputusan arsitektur; belum proper sebagai spesifikasi implementasi final |
+
+Kelemahan jujur yang tersisa: (1) sumber OpenClaw sebagian sekunder,
+(2) protokol pairing persis (PAKE vs sidik jari) belum dipilih,
+(3) estimasi ukuran daemon Rust belum dibuktikan build nyata,
+(4) belum ada prototipe relay untuk mengukur latensi nyata — dokumen ini
+sengaja tidak mengklaim angka latensi. Keempatnya adalah pekerjaan fase
+implementasi, bukan alasan menunda keputusan arsitektur.
