@@ -1,6 +1,6 @@
 # Arsitektur OpenClaw-Level untuk ipayy di Laptop imi — Jalur Lokal-Tab
 
-Status: **dibangun sebagai v4.4.0** (15 Des 2026). Keputusan imi yang
+Status: **dibangun sebagai v4.4.0, dilanjutkan v4.5.0 standalone tanpa ketergantungan VS Code** (15 Des 2026, imi: "ini masih memanfaatkan vs code"). Keputusan imi yang
 mengikat desain ini, persisnya: *"buat apa cloudflare? bukannya ini
 sepenuhnya lokal?"*, *"gapapa membuka tab"*, *"saya inginkan adalah
 optimalisasi dan kendali penuh seperti openclaw"*, dan standar *"buat
@@ -100,7 +100,7 @@ terbuka tidak masalah.
 | Proses hidup | Gateway daemon always-on | Tab + bridge manual + klik Start | Tab terbuka = agent auto-start; bridge reconnect otomatis. Tab tutup/laptop sleep = tangan lepas (diterima imi) |
 | Transport tool | WebSocket typed native | DOM chat + bridge WS lokal | Sama, dioptimalkan: anti-putus MV3, status jujur, tanpa spam |
 | Device | Node ter-pairing | Extension satu browser | Laptop = node lewat extension+bridge lokal; tanpa pairing relay |
-| Tool surface | Shell, file, browser, node | MCP VS Code/Roblox/memory/GitHub | + server OS lokal: sistem, proses, aplikasi, clipboard, screenshot, file luar workspace, shell, input klik/ketik |
+| Tool surface | Shell, file, browser, node | MCP VS Code/Roblox/memory/GitHub | Server OS lokal sebagai inti standalone: sistem, proses, aplikasi, clipboard, screenshot, file, shell, input. VS Code/Roblox/GitHub hanya target tambahan opsional |
 | Kontrol OS | Penuh host user | Tidak ada | Penuh bertier: allowlist folder, opt-in screenshot/input, approval per aksi sensitif |
 | Approval/policy | Ada, default permisif | Gate bridge lokal | Tier 0–3 + terlarang, ditegakkan bridge, audit hash-chain, Pause/kill switch |
 | Proaktif | Heartbeat + cron gateway | Cron/memory di Muse | Tetap di Muse; di laptop hanya selama tab hidup |
@@ -119,14 +119,14 @@ flowchart LR
         CHAT["Chat ipayy<br/>agent loop di halaman"]
         BAR["Bar NexusAgent<br/>status · approval · Pause"]
     end
-    subgraph EXT["Extension NexusAgent v4.4.0"]
+    subgraph EXT["Extension NexusAgent v4.5.0"]
         BG["Background service worker<br/>WS client · reconnect · approval queue"]
         POP["Popup<br/>tile status · toggle · audit"]
     end
     subgraph LOCAL["Laptop imi — 127.0.0.1 saja"]
         BRIDGE["bridge.py :17613<br/>origin gate · policy gate · audit hash-chain"]
         OS["os_mcp.py<br/>kendali OS stdlib Windows"]
-        VS["vscode_mcp.py"]
+        VS["optional/vscode_mcp.py<br/>(opsional, default mati)"]
         RB["Roblox Studio MCP"]
         MEM["memory_mcp.py"]
     end
@@ -135,7 +135,7 @@ flowchart LR
     POP <--> BG
     BG <-->|"WebSocket loopback"| BRIDGE
     BRIDGE --> OS
-    BRIDGE --> VS
+    BRIDGE -.->|"hanya bila toggle opsional nyala"| VS
     BRIDGE --> RB
     BRIDGE --> MEM
 ```
@@ -152,9 +152,13 @@ Prinsip:
    gate; halaman web tidak bisa memalsukan approval (origin gate
    extension + keputusan hanya dari websocket pemilik panggilan +
    `approval_id` acak sekali pakai).
-3. **Tool OS selalu tersedia** di samping target terpilih
-   (VS Code/Roblox), server id `os`, nama `os_*`. Target isolation tool
-   lain tidak dilonggarkan.
+3. **Kendali OS adalah target default dan inti standalone** (v4.5.0):
+   server id `os`, nama `os_*`, auto-start hanya menunggu bridge + `os`.
+   VS Code bukan syarat setup, bukan target default, bukan tile UI;
+   `vscode_mcp.py` hidup di `optional/` dan hanya terdaftar bila imi
+   menyalakan toggle popup Lanjutan / `setup-config.ps1 -EnableVsCode`.
+   Config lama berisi `vscode` tidak dihapus diam-diam; entry custom
+   tidak pernah dicabut toggle. Target isolation tidak dilonggarkan.
 4. **Auto-start tanpa injeksi liar.** Tab chat kosong terbuka dan bridge
    siap → sesi mulai sendiri. Chat yang sudah berisi tidak pernah
    disuntik bootstrap; bar standby jujur. Toggle di popup, default nyala.
@@ -250,7 +254,7 @@ tidak mengklaim menghilangkan.
 - Waktu connect diukur dari simulasi lokal; angka laptop imi hanya sah
   setelah uji di laptopnya, tidak diklaim dari VM.
 
-## 9. Kriteria selesai v4.4.0
+## 9. Kriteria selesai v4.4.0 + v4.5.0 standalone
 
 Terbukti di test/simulasi sebelum push, lalu terbukti di laptop imi:
 
@@ -265,6 +269,12 @@ Terbukti di test/simulasi sebelum push, lalu terbukti di laptop imi:
 5. Pause mematikan semua tool OS seketika; Lanjutkan menghidupkan lagi.
 6. Screenshot/input mati secara default; menyalakan opt-in pun tetap
    approval per aksi.
+7. v4.5.0: VS Code ditutup total dan tidak terdaftar di config default;
+   bridge hanya `os` + `memory` (+ `roblox` bila Studio ada), tab chat
+   kosong auto-start ke target Kendali OS, `os_system_info` jalan tanpa
+   approval, shell tier-2 tetap kartu approval, Pause tetap mematikan.
+   Terbukti di `tests/test-standalone.py` sebelum push; bukti laptop
+   imi menyusul uji standalone-nya.
 
 ## 10. Opsi masa depan: always-on tanpa tab (relay/daemon)
 
@@ -273,15 +283,15 @@ berlaku sebagai opsi: daemon tray di laptop + node client di VM Muse,
 keduanya dial-out ke relay (Cloudflare Worker + Durable Object
 direkomendasikan saat itu karena akun sudah ada dan beban jauh di bawah
 free tier resmi), frame terenkripsi end-to-end, pairing berkunci,
-policy tetap di laptop. Itu **bukan** v4.4.0 dan tidak dibangun tanpa
+policy tetap di laptop. Itu **bukan** v4.4.0/v4.5.0 dan tidak dibangun tanpa
 keputusan baru imi, karena ia menambah pihak ketiga yang hari ini ia
-tolak. Protokol policy/audit/tier v4.4.0 sengaja dibuat bisa dipakai
+tolak. Protokol policy/audit/tier v4.4.0/v4.5.0 sengaja dibuat bisa dipakai
 ulang daemon itu nanti.
 
 ## 11. Nilai diri dokumen ini
 
-Dinilai sendiri secara kritis setelah implementasi dan test v4.4.0,
+Dinilai sendiri secara kritis setelah implementasi dan test v4.4.0/v4.5.0,
 bukan oleh penguji independen. Skor final dan sisa kelemahan dicatat di
-laporan rilis v4.4.0; dokumen ini tidak mengklaim terverifikasi di
+laporan rilis v4.5.0; dokumen ini tidak mengklaim terverifikasi di
 laptop imi sebelum uji nyatanya (screenshot/input/shell Windows asli dan
 auto-start di tab aslinya).

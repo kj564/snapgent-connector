@@ -619,7 +619,10 @@ function handleBridgeMessage(msg) {
     // The bridge acks, then restarts itself to reload config.json. The socket
     // will drop right after this - the content script shows a spinner until the
     // reconnect lands and a fresh status arrives.
-    resolvePending(msg.id, { ok: !!msg.ok, error: msg.error, restarting: !!msg.restarting });
+    // `vscode` (v4.5.0 toggle) is the optional VS Code server's resulting
+    // on/off state when the bridge reports one; absent on older acks.
+    resolvePending(msg.id, { ok: !!msg.ok, error: msg.error, restarting: !!msg.restarting,
+      vscode: typeof msg.vscode === "boolean" ? msg.vscode : undefined });
     return;
   }
   if (msg.type === "error") {
@@ -877,6 +880,21 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           const r = await send({ type: "remove_server", server_id: msg.server_id }, 15000);
           sendResponse(r);
         }
+        break;
+      }
+      case "toggle_vscode_server": {
+        // v4.5.0 standalone: VS Code is purely optional. Only the boolean
+        // crosses to the bridge - it composes the fixed optional entry
+        // itself, so this toggle can never smuggle a command/args/env the
+        // way a generic add_server could. 60s because a real change
+        // restarts every MCP server before the bridge acks. Nothing here
+        // is logged (and no token exists in this message to log).
+        if (typeof msg.enabled !== "boolean") {
+          sendResponse({ ok: false, error: "toggle_vscode_server membutuhkan enabled: true atau false." });
+          break;
+        }
+        const r = await send({ type: "toggle_vscode_server", enabled: msg.enabled }, 60000);
+        sendResponse(r);
         break;
       }
       case "get_antislop": {

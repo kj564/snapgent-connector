@@ -69,11 +69,11 @@ assert(read("snapgent-extension/background.js").includes('"https://muse.ai/*"'),
 assert(read("snapgent-extension/popup.js").includes('"muse.ai"'),
   "popup SUPPORTED_HOSTS includes muse.ai");
 
-// 3) Roblox target reactivated in setup + bridge, VS Code kept.
+// 3) Roblox target reactivated in setup + bridge; VS Code optional (v4.5.0).
 const setup = read("setup-config.ps1");
 assert(setup.includes("StudioMCP.exe"), "setup detects StudioMCP.exe");
 assert(setup.includes("Roblox"), "setup mentions Roblox");
-assert(setup.includes('"vscode"') || setup.includes("vscode_mcp"), "vscode target kept");
+assert(setup.includes("EnableVsCode"), "vscode opt-in only, not a default target");
 assert(setup.includes("memory_mcp"), "memory target kept");
 const bridge = read("bridge.py");
 assert(!bridge.includes("Roblox Studio support removed"), "studio stub removed");
@@ -87,7 +87,7 @@ assert(!bridge.includes("muse.ai"), "bridge origin policy not loosened for muse.
 // User hit: "'background.scripts' requires manifest version of 2 or lower"
 // and CSP blocking fetch to https://localhost:3000/mcp.
 assert.strictEqual(manifest.manifest_version, 3);
-assert.strictEqual(manifest.version, "4.4.0");
+assert.strictEqual(manifest.version, "4.5.0");
 assert(manifest.background && manifest.background.service_worker === "background.js",
   "MV3 service_worker kept");
 assert(!("scripts" in manifest.background),
@@ -226,7 +226,7 @@ assert(bridge.includes('PROTECTED_SERVER_IDS'),
 assert(bridge.includes("_studio_cache"), "studio_status cached");
 assert(bridge.includes("do not retry a"), "timeout message warns against blind retry");
 assert(bridge.includes("max_size=16 * 1024 * 1024"), "WS frame cap lowered");
-const vscode = read("vscode_mcp.py");
+const vscode = read("optional/vscode_mcp.py");
 assert(vscode.includes("_active_folder_cached"), "vscode root probe cached");
 assert(!vscode.includes('_tool("run_command"'), "run_command not advertised");
 assert(!vscode.includes("structuredContent"), "no duplicated result payload");
@@ -265,5 +265,36 @@ for (const f of ["os_policy.py", "os_mcp.py", "tests/test-os-control.py"]) {
 const arch = read("ARSITEKTUR-OPENCLAW-LEVEL.md");
 assert(arch.includes("lokal-tab") || arch.includes("Lokal-Tab"), "architecture local-tab");
 assert(arch.includes("a35f273"), "architecture cites studied OpenClaw commit");
+
+// 8) v4.5.0 standalone: no VS Code dependency anywhere on the default path.
+assert(!setup.includes('Id = "vscode"; Name = "vscode_mcp"; Required = $true'),
+  "setup does not require vscode");
+assert(setup.includes('Id = "os"'), "setup registers os as the standalone core");
+assert(!setup.includes("Open a project in VS Code"), "setup never tells user to open VS Code");
+assert(!fs.existsSync(path.join(root, "vscode_mcp.py")), "vscode_mcp.py out of main package");
+assert(fs.existsSync(path.join(root, "optional/vscode_mcp.py")), "vscode_mcp.py in optional/");
+assert(fs.existsSync(path.join(root, "optional/README.md")), "optional README explains VS Code opt-in");
+assert(fs.existsSync(path.join(root, "tests/test-standalone.py")), "standalone E2E test shipped");
+assert(main.includes('let selectedTargetId = "os"'), "default target is OS control");
+assert(!main.includes('{ id: "vscode", name: "VS Code" },\n        { id: "roblox"'),
+  "bar target list does not hardcode VS Code");
+assert(main.includes("Kendali OS"), "bar names the OS target");
+assert(popupHtml.includes('id="dot-os"'), "popup tile is Kendali OS");
+assert(!popupHtml.includes('id="dot-vscode"'), "popup has no VS Code tile");
+assert(popupHtml.includes('id="vscode-toggle"'), "popup advanced VS Code opt-in toggle");
+assert(popup.includes("toggle_vscode_server"), "popup toggle wired");
+assert(bg.includes("toggle_vscode_server"), "background forwards VS Code toggle");
+assert(bridge.includes("toggle_vscode_server"), "bridge owns the fixed VS Code toggle entry");
+assert(!popup.includes("buka folder project di VS Code"), "popup never tells user to open VS Code");
+const configJs = read("snapgent-extension/core/config.js");
+assert(configJs.includes('targetServer = "os"'), "system prompt defaults to OS target");
+assert(!configJs.includes('targetName = "VS Code"'), "system prompt does not assume VS Code");
+assert(!manifest.description.includes("VS Code / Roblox Studio agent"),
+  "manifest description is standalone-first");
+const panduan = read("PANDUAN-IMI.md");
+assert(panduan.includes("v4.5.0") && panduan.includes("standalone"),
+  "guide documents standalone mode");
+assert(!panduan.includes("Cara pakai — target VS Code (default)"),
+  "guide no longer presents VS Code as default");
 
 console.log("test-muse-provider: all assertions passed");

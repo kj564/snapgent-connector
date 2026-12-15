@@ -36,7 +36,8 @@ REM Leave empty (or comment out) to allow any extension origin.
 REM set "ZS_BRIDGE_EXTENSION_IDS="
 
 REM ── Run the bridge ────────────────────────────────────────────────────────
-REM Prefer Python bridge.py (v4.4.0: kendali OS + approval gate + audit log).
+REM Prefer Python bridge.py (v4.5.0 standalone: kendali OS default +
+REM approval gate + audit log; VS Code murni opsional, bukan syarat).
 REM bridge.exe is an OLD build without the latest security gate (REA audit):
 REM it is only a fallback when Python/bridge.py is unavailable, and OS
 REM control + approval are NOT available in that mode.
@@ -85,6 +86,7 @@ if errorlevel 1 (
 
 echo.
 echo   NexusAgent bridge is running (Python mode - kendali OS + approval aktif).
+echo   Standalone tanpa VS Code; VS Code opsional via toggle popup Lanjutan.
 echo   Keep this window open.
 echo.
 !PYCMD! !PYARGS! "%~dp0bridge.py"

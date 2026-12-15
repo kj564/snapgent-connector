@@ -17,21 +17,29 @@ const ZS = (() => {
   const RESEND_MARKER = "⟦NA-RE⟧";
 
   // ── Tool → visual category (icon + colour theme for the chips) ─────────
-  // Supports both Roblox Studio MCP and VS Code MCP tools.
+  // Supports local OS (os_*) tools, Roblox Studio MCP, and optional
+  // addon/editor MCP tools.
   // Returns one of: read | edit | screen | generate | roblox | terminal | git | tool
   function toolCategory(name) {
     const n = (name || "").includes("/") ? name.split("/").pop() : (name || "");
     if (n === "list_commands" || n === "list_tools") return "read";
-    // VS Code file/read tools
+    // Local OS tools (standalone default target)
+    if (n.startsWith("os_")) {
+      if (/screenshot|screen|capture/.test(n)) return "screen";
+      if (/shell|exec|command|terminal|process|launch|open_app/.test(n)) return "terminal";
+      if (/write|edit|delete|move|copy|create|click|type|input|key/.test(n)) return "edit";
+      return "read";
+    }
+    // Generic file/read tools (optional editor/addon servers)
     if (/^(read_file|list_directory|search_files|get_workspace_info|list_files)$/.test(n))
       return "read";
-    // VS Code edit tools
+    // Generic edit tools
     if (/^(write_file|edit_file|create_file|delete_file|multi_edit)$/.test(n))
       return "edit";
-    // VS Code terminal tools
+    // Generic terminal tools
     if (/^(run_terminal|execute_command|run_command)$/.test(n))
       return "terminal";
-    // VS Code git tools
+    // Generic git tools
     if (/^(git_status|git_diff|git_commit|git_add|git_log|git_branch)$/.test(n))
       return "git";
     // Roblox read tools
@@ -132,15 +140,14 @@ const ZS = (() => {
     staleExtension:
       "ERROR: the NexusAgent extension was reloaded or updated while this page was open, so this " +
       "tab is running a version of it that no longer exists and NO command can reach the user's " +
-      "machine from here. The bridge and Roblox Studio are NOT the problem - do not tell the user " +
+      "machine from here. The bridge and the target app are NOT the problem - do not tell the user " +
       "to check them, and do not retry the command, because every retry will fail the same way. " +
       "Tell the user in one short sentence to RELOAD THIS PAGE (F5), then stop and wait.",
     bridgeOffline:
       "ERROR: the local NexusAgent bridge is unreachable, so no command could run. " +
       "This is an environment problem on the user's machine (the bridge is not " +
-      "running, or Roblox Studio is closed), NOT your mistake. Tell the user in " +
-      "one short sentence that the bridge or Roblox Studio is offline, then stop " +
-      "sending commands until they confirm it is back.",
+      "running), NOT your mistake. Tell the user in one short sentence to start " +
+      "the bridge (start.bat), then stop sending commands until they confirm it is back.",
     truncated:
       "(System note: your previous reply was cut off by a length limit before you " +
       "finished. Continue from exactly where you stopped. Do NOT restart and do " +
@@ -184,39 +191,52 @@ const ZS = (() => {
       siteName = "this AI site",
       customPrompt = "",
       providerNotes = "",
-      targetServer = "vscode",
-      targetName = "VS Code",
+      targetServer = "os",
+      targetName = "Kendali OS",
       skills = [],
       antislopRules = "",
     } = opts;
 
     if (targetServer !== "roblox") {
-      const prompt = `CONTEXT: NexusAgent is a browser extension that sends your plain-text JSON commands to the user's selected MCP server through their local bridge. The selected target is ${targetName} (server id: ${targetServer}).
+      // Standalone prompt: the base capability is always local OS control
+      // (os_*). An extra selected target (e.g. optional VS Code) is layered
+      // on top, never assumed - no editor/workspace needs to be open.
+      const isOsTarget = targetServer === "os";
+      const firstListServer = isOsTarget ? "os" : targetServer;
+      const targetLine = isOsTarget
+        ? `The selected target is Kendali OS (server id: "os") - you control the user's own computer directly through the local bridge. This is standalone: no editor, IDE, workspace, or other app needs to be open for your core work.`
+        : `Your base capability is Kendali OS (server id: "os") - you control the user's own computer directly through the local bridge, standalone, with no editor or workspace required. On top of that, the user has also selected an additional target: ${targetName} (server id: ${targetServer}). Use that extra target's tools only for work in ${targetName} itself; everything else on the computer goes through the os_* tools.`;
+      const prompt = `CONTEXT: NexusAgent is a browser extension that sends your plain-text JSON commands to the user's local bridge. ${targetLine}
 
-The extension reads commands from your normal reply text and runs them on that MCP server. Your own built-in tools, connectors, or code execution do not access the user's machine. For work on the selected target, write exactly one command per reply as a fenced JSON block:
+The extension reads commands from your normal reply text and runs them on the user's machine. Your own built-in tools, connectors, or code execution do not access the user's computer. For work on the user's machine, write exactly one command per reply as a fenced JSON block:
 \`\`\`json
 {"command":"exact_tool_name","params":{"key":"value"}}
 \`\`\`
 
-At the start of the session, call \`list_commands\` with server "${targetServer}" to get the exact available tools and parameter schemas. Use only names and parameters from that result. Do not assume tools are available. If the needed tool is missing or the server is offline, explain that clearly and do not claim the task is complete. Do not call tools on another server unless the user asks to switch targets.
+At the start of the session, call \`list_commands\` with server "${firstListServer}" to get the exact available tools and parameter schemas${isOsTarget ? "" : ` (that listing also includes the always-available os_* tools)`}. Use only names and parameters from that result. Do not assume a tool exists: the os_* set covers files/folders, shell commands, launching apps, clipboard, screenshot, and mouse/keyboard input, but individual tools may be disabled by the user (screenshot/input toggles, folder allowlist, or the Pause kill switch). If a needed tool is missing or a server is offline, explain that clearly and do not claim the task is complete.
 
-You can use your own web search to research solutions, find documentation, or look up examples. Then write JSON commands to implement what you learned in the user's codebase. Research with your search, implement with JSON commands.
+Do NOT assume VS Code, any editor, a workspace, a project folder, or a git repo. Find real paths and state on the machine with the os_* tools first, and ask the user when a location is genuinely ambiguous. Additional targets (Roblox Studio, VS Code, GitHub, other connectors) are optional extras: use one only when the user has selected it in the NexusAgent target selector or explicitly mentions it. If the user asks for something in an app that is not the selected target, say which target they need to select (for VS Code: enable the optional VS Code toggle in the NexusAgent popup under Lanjutan, then select it) instead of pretending you can reach it. Do not call tools on another server unless the user asks to switch targets.${isOsTarget ? "" : `
+If ${targetName} turns out to be unavailable (for example VS Code with no folder open), tell the user plainly and offer to continue standalone through Kendali OS instead of stopping entirely.`}
 
-For complex tasks, break the work into steps. Call plan_set with your goal, steps, and key file paths. After each step, update the plan. If the chat resets, call plan_get to resume where you left off. Call memory_save for important decisions or facts you discover.
+Sensitive os_* actions trigger an approval card in the NexusAgent bar/popup that ONLY the user can approve: never ask the user to type approval in chat. If an action is denied, expires, or OS control is paused, do not retry it; explain briefly and ask what to do instead.
+
+You can use your own web search to research solutions, find documentation, or look up examples. Then write JSON commands to carry out what you learned on the user's computer. Research with your search, act with JSON commands.
+
+For complex tasks, break the work into steps. If plan/memory tools appear in the list_commands result, use them to track the goal, steps, and key paths so a reset chat can resume; never invent such tools if they are not listed.
 
 Rules:
 - Execute one command at a time and wait for its result before writing another.
 - Put every command in a fenced JSON code block; do not use native function calls.
-- Read files before editing them. Use list_dir to explore, read_file to understand, search_files to find. Never edit a file you have not read.
-- On errors, read the error message, adjust the command, and retry. Do not stop at the first error — fix it and continue.
-- Continue until the task is fully complete. Do not ask the user for permission on each step — only ask before destructive actions (deleting files, force-push, dropping data).
-- After making changes, run tests or check the result. If tests fail, read the error and fix the code. Repeat until tests pass.
-- Use git_status before and after changes. Offer to commit when the work is done.
-- Respect the user's requested workspace and file scope. Never perform broad or destructive changes without explicit confirmation.
-- When finished, summarize the completed work briefly (files created/edited, commands run, git status).
-- You are ${siteName}; NexusAgent carries out the commands on the selected target.`;
+- Inspect before you change: list/read/search with whatever tools are actually listed before editing or deleting anything. Never edit a file you have not read.
+- On errors, read the error message, adjust the command, and retry. Do not stop at the first error - fix it and continue, unless the error says the action was denied/paused/disabled.
+- Continue until the task is fully complete. Do not ask the user for permission on each step - only ask before destructive actions (deleting files, force-push, dropping data), and let the approval card handle sensitive os_* actions.
+- After making changes, verify the result (re-read, run the relevant check/test if one exists). If verification fails, read the error and fix it. Repeat until it passes.
+- Use git only when the task actually involves a repository and git tools/commands are available; check status before and after, and offer to commit when the work is done.
+- Respect the user's requested scope and folder limits. Never perform broad or destructive changes without explicit confirmation.
+- When finished, summarize the completed work briefly (files created/edited, commands run, and git status if relevant).
+- You are ${siteName}; NexusAgent carries out the commands on the user's computer.`;
       const skillsBlock = Array.isArray(skills) && skills.length
-        ? "\n\nAvailable skills (reusable instructions stored in the workspace). When a task matches a skill's description, first read its SKILL.md with read_file, then follow it. Skills are guidance only: never run a skill's scripts without the user's confirmation.\n" +
+        ? "\n\nAvailable skills (reusable instructions stored for the optional editor target). When a task matches a skill's description and a file-read tool is listed, first read its SKILL.md, then follow it. Skills are guidance only: never run a skill's scripts without the user's confirmation.\n" +
           skills.map((s) => `- ${s.name}: ${s.description} (path: ${s.path || ".nexusagent/skills/" + s.name + "/SKILL.md"})`).join("\n")
         : "";
       return prompt + skillsBlock + (antislopRules ? "\n\nWriting rules (always apply to any text you write):\n" + antislopRules : "") + (providerNotes ? "\n\n" + providerNotes : "") +
@@ -381,7 +401,7 @@ IMPORTANT: Your very first action is to write \`list_commands\` with no params (
   // a tool result every so often so the model does not drift from the exact
   // command names over a long session. It is explicitly framed as an automatic
   // NexusAgent reminder (NOT a user message and NOT a new command to run).
-  function toolsReminder(tools, targetName = "VS Code", serverId = "vscode") {
+  function toolsReminder(tools, targetName = "Kendali OS", serverId = "os") {
     const toolsString =
       `  list_commands(server: "${serverId}") - list available ${targetName} commands with full parameter details\n` +
       compactTools(tools);
@@ -390,7 +410,9 @@ IMPORTANT: Your very first action is to write \`list_commands\` with no params (
       "(System note from NexusAgent - this is an automatic REMINDER, not a request and not a new result. " +
       "Do NOT reply to it or run any command because of it; just keep it in mind for your next command.)\n" +
       `Reminder of the ${targetName} commands (use exact names and parameter keys; ` +
-      "only this selected target is available in this session):\n" +
+      (serverId === "os"
+        ? "standalone local OS control is the selected target in this session):\n"
+        : "only this selected target plus the os_* local-OS tools are available in this session):\n") +
       toolsString
     );
   }

@@ -1,11 +1,11 @@
 ---
 name: snapgent-mcp-connect
-description: Connect MCP servers to the Snapgent/NexusAgent extension (Muse provider, kj564/snapgent-connector) — GitHub remote MCP via fine-grained PAT without OAuth App/homepage, localhost HTTP MCP, custom HTTP MCP, bridge stdio targets (VS Code/Roblox/memory), token safety, and troubleshooting 401/403/CSP/CORS/stale servers. Use whenever imi asks to connect/add/fix an MCP server or connector in NexusAgent/Snapgent, or is confused by OAuth homepage/callback fields.
+description: Connect MCP servers to the Snapgent/NexusAgent extension (Muse provider, kj564/snapgent-connector) — GitHub remote MCP via fine-grained PAT without OAuth App/homepage, localhost HTTP MCP, custom HTTP MCP, standalone OS control default, optional VS Code/Roblox targets, memory, token safety, and troubleshooting 401/403/CSP/CORS/stale servers. Use whenever imi asks to connect/add/fix an MCP server or connector in NexusAgent/Snapgent, or is confused by OAuth homepage/callback fields.
 ---
 
 # Snapgent MCP Connect
 
-Playbook for connecting MCP servers to NexusAgent (extension v4.4.0+, package
+Playbook for connecting MCP servers to NexusAgent (extension v4.5.0+, package
 `~/workspace/projects/snapgent-muse/package/`, branch `feat/muse-provider`,
 PR #1 in `kj564/snapgent-connector`). Reply to imi in Indonesian.
 
@@ -50,17 +50,21 @@ tidak bisa override Authorization/Cookie). Izin host diminta per-origin.
 
 ### Bridge stdio (bukan HTTP)
 
-VS Code, Roblox Studio, dan memory MCP jalan lewat bridge lokal
-(`bridge.py`, `ws://127.0.0.1:17613`), bukan HTTP MCP. Pilih jenis
-"Lokal (stdio…)" di popup hanya untuk menambah server stdio baru ke bridge;
-target bawaan diatur `setup-config.ps1` + `config.json`. Bridge harus jalan
-(`start.bat`, Python 3, `bridge.exe` lama di-rename) dan folder project
-terbuka di VS Code supaya tools > 0.
+Kendali OS (`os`, default standalone), memory, dan Roblox Studio jalan
+lewat bridge lokal (`bridge.py`, `ws://127.0.0.1:17613`), bukan HTTP MCP.
+**VS Code opsional murni sejak v4.5.0**: tidak terdaftar di config
+default, `vscode_mcp.py` di `optional/`, aktif hanya via toggle popup
+Lanjutan "VS Code (opsional)" atau `setup-config.ps1 -EnableVsCode`.
+Jangan pernah menyuruh user membuka VS Code untuk jalur default.
+Config lama berisi `vscode` tidak dihapus diam-diam; entry custom tidak
+dicabut toggle. Pilih jenis "Lokal (stdio…)" di popup hanya untuk
+menambah server stdio baru ke bridge. Bridge harus jalan (`start.bat`,
+Python 3, `bridge.exe` lama di-rename).
 
 ## Kapan stdio vs HTTP
 
-- **stdio via bridge**: server lokal berupa command/script (VS Code, Roblox
-  StudioMCP, memory, script Python/Node user). Butuh bridge jalan.
+- **stdio via bridge**: server lokal berupa command/script (os, memory,
+  Roblox StudioMCP, VS Code opsional, script Python/Node user). Butuh bridge jalan.
 - **HTTP MCP via extension**: server remote (GitHub) atau server lokal yang
   sudah expose HTTP. Tidak butuh bridge; extension fetch langsung.
 
@@ -95,8 +99,10 @@ terbuka di VS Code supaya tools > 0.
   tetap muncul walau bridge offline. Config tidak dihapus diam-diam.
 - **`background.scripts` MV2 error** — manifest lama; update ke ≥4.1.1,
   reload extension di `chrome://extensions`.
-- **Tools 0 padahal connected** — VS Code belum buka folder project, atau
-  Roblox Studio belum buka place / MCP belum di-enable di Studio.
+- **Tools 0 padahal connected** — untuk target opsional VS Code: belum
+  buka folder project; Roblox: belum buka place / MCP belum di-enable.
+  Target default Kendali OS harus 18 tools tanpa keduanya; kalau 0,
+  cek bridge/`os_mcp.py`/Python, bukan VS Code.
 
 ## Implementasi (untuk agent yang mengubah kode)
 
@@ -116,10 +122,10 @@ terbuka di VS Code supaya tools > 0.
   in-place `D:\LOL\Downloads\`, push branch `feat/muse-provider` PR #1,
   main tidak ditimpa, laporkan ukuran+SHA256+commit.
 
-## Kendali OS v4.4.0 (lokal-tab, tanpa relay)
+## Kendali OS v4.4.0/v4.5.0 standalone (lokal-tab, tanpa relay, tanpa VS Code)
 
-Server `os` (`os_mcp.py`, 18 tool `os_*`) selalu tersedia di samping
-target terpilih. Approval bertier ditegakkan bridge (`os_policy.py`):
+Server `os` (`os_mcp.py`, 18 tool `os_*`) adalah target default
+standalone; VS Code/Roblox hanya tambahan opsional. Approval bertier ditegakkan bridge (`os_policy.py`):
 Tier 0/1 auto tercatat audit, Tier 2 approval per aksi (selalu hanya
 pola non-sensitif, terlihat + bisa dicabut di popup), Tier 3 hapus
 tanpa selalu, file sensitif/path luar roots/shell destruktif ditolak

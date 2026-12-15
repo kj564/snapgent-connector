@@ -1,23 +1,27 @@
-# Panduan Imi — ipayy jadi Cursor di laptop (Snapgent/NexusAgent + Muse)
+# Panduan Imi — ipayy kendali penuh laptop, standalone (Snapgent/NexusAgent + Muse)
 
 Hasil modifikasi `kj564/snapgent-connector`: provider **Muse (muse.ai)**
-ditambahkan di samping Meta AI, dan target **Roblox Studio diaktifkan lagi**
-di samping VS Code (default). Modifikasi HTTP MCP + `memory_mcp` punyamu
-dipertahankan.
+ditambahkan di samping Meta AI. **Sejak v4.5.0 agent ini standalone:
+VS Code bukan syarat, bukan target default, bukan pusat UI.** Target
+default adalah **Kendali OS** (`os_*`); Roblox Studio dan VS Code adalah
+target tambahan opsional yang hanya muncul bila kamu aktifkan sendiri.
+Modifikasi HTTP MCP + `memory_mcp` punyamu dipertahankan.
 
 ## Ini bisa apa, dan batasnya
 
-- Di tab **muse.ai** di Chrome, ipayy bisa mengirim perintah ke aplikasi
-  lokal lewat bridge: **VS Code** (baca/tulis file, terminal, git — seperti
-  Cursor) dan **Roblox Studio** (baca/edit script, `execute_luau`, playtest
-  lewat MCP resmi Studio).
-- **v4.4.0: kendali penuh seperti OpenClaw, sepenuhnya lokal via tab.**
-  Selain target VS Code/Roblox, ada server OS lokal (`os_mcp.py`, 18 tool
-  `os_*`): info sistem, proses, buka aplikasi, clipboard, screenshot,
-  file di luar workspace, shell, klik/ketik. Semua lewat approval
-  bertier di bar/popup + audit log + tombol Pause. Tanpa Cloudflare,
-  relay, daemon, atau Tailscale; tab muse.ai terbuka adalah syaratnya
-  (kamu setuju: "gapapa membuka tab"). Detail di bagian v4.4.0 di bawah.
+- Di tab **muse.ai** di Chrome, ipayy mengendalikan laptopmu langsung
+  lewat bridge lokal dan server OS (`os_mcp.py`, 18 tool `os_*`): info
+  sistem, proses, buka aplikasi, clipboard, screenshot, file di folder
+  yang kamu izinkan, shell, klik/ketik. **Tanpa membuka VS Code sama
+  sekali.** Semua lewat approval bertier di bar/popup + audit log +
+  tombol Pause.
+- Target tambahan opsional: **Roblox Studio** (baca/edit script,
+  `execute_luau`, playtest lewat MCP resmi Studio) dan **VS Code**
+  (tool editor, hanya bila kamu nyalakan toggle-nya di popup Lanjutan).
+- **v4.5.0 standalone** meneruskan kendali penuh OpenClaw-level v4.4.0,
+  sepenuhnya lokal via tab. Tanpa Cloudflare, relay, daemon, atau
+  Tailscale; tab muse.ai terbuka adalah syaratnya (kamu setuju:
+  "gapapa membuka tab"). Detail di bagian v4.5.0 di bawah.
 - Kenapa harus pakai extension ini, tidak bisa direct? Dua batas
   terverifikasi (15 Des 2026):
   1. Bridge menolak koneksi WebSocket dari origin halaman web biasa
@@ -40,9 +44,9 @@ snapgent-extension/   <- Load unpacked folder ini di Chrome
 bridge.py             <- bridge lokal (policy gate approval + audit OS)
 os_policy.py          <- klasifikasi tier approval kendali OS
 os_mcp.py             <- MCP server kendali OS (18 tool os_*, stdlib)
-vscode_mcp.py         <- MCP server VS Code
+optional/vscode_mcp.py <- MCP server VS Code (OPSIONAL, lihat optional/README.md)
 memory_mcp.py         <- MCP server memory (punyamu, dipertahankan)
-setup-config.ps1      <- deteksi VS Code + memory + OS + Roblox StudioMCP.exe
+setup-config.ps1      <- daftarkan OS + memory (+ Roblox bila terdeteksi); VS Code hanya via -EnableVsCode
 start.bat             <- jalankan ini untuk menyalakan bridge
 tests/                <- smoke test provider Muse
 skills/               <- skill snapgent-mcp-connect (playbook connect MCP)
@@ -67,7 +71,7 @@ disarankan supaya tidak ada keraguan jalur mana yang jalan.
 1. Extract zip ke folder tetap, misal `C:\Users\<kamu>\snapgent-muse\`.
 2. Chrome → `chrome://extensions` → nyalakan **Developer mode** →
    **Load unpacked** → pilih folder `snapgent-extension` di dalam hasil
-   extract. Extension **NexusAgent** versi 4.4.0 harus muncul.
+   extract. Extension **NexusAgent** versi 4.5.0 harus muncul.
    - Kalau sebelumnya sudah ada NexusAgent versi lama: hapus dulu yang
      lama, atau klik tombol reload di kartunya setelah menimpa foldernya,
      supaya provider Muse ikut termuat.
@@ -75,19 +79,32 @@ disarankan supaya tidak ada keraguan jalur mana yang jalan.
    dengan ID extension dari `chrome://extensions` supaya bridge hanya
    menerima extension itu. Contohnya sudah ada sebagai komentar di file.
 
-## Cara pakai — target VS Code (default)
+## Cara pakai — standalone Kendali OS (default, tanpa VS Code)
 
-1. Buka folder project-mu di **VS Code** (workspace yang mau dipegang).
-2. Double-click **`start.bat`**, biarkan jendelanya terbuka. Ia menjalankan
-   `setup-config.ps1` (menulis `config.json`: vscode + memory + roblox
-   bila terdeteksi) lalu menyalakan bridge di `ws://127.0.0.1:17613`.
-3. Buka **https://muse.ai** di tab Chrome, mulai chat baru dengan ipayy.
-   Bar Snapgent/NexusAgent harus muncul di atas kotak chat.
-4. Di bar, pilih target **VS Code**, lalu klik **Start**. ipayy akan
-   menerima prompt bootstrap dan memanggil `list_commands` dulu.
-5. Minta tugasnya seperti ke Cursor, misal "baca struktur project ini lalu
-   perbaiki bug X". Perintah dijalankan extension, hasilnya dikirim balik
-   ke chat otomatis.
+1. **Tutup VS Code total** (tidak wajib ditutup, tapi ini membuktikan
+   standalone). Double-click **`start.bat`**, biarkan jendelanya terbuka.
+   Ia menjalankan `setup-config.ps1` (menulis `config.json`: `os` +
+   `memory`, plus `roblox` bila Studio terdeteksi — **tanpa `vscode`**)
+   lalu menyalakan bridge di `ws://127.0.0.1:17613`.
+2. Buka **https://muse.ai** di tab Chrome, mulai chat baru dengan ipayy.
+   Bar NexusAgent muncul dan chat kosong **auto-start sendiri** begitu
+   bridge + kendali OS siap. Target di bar tertulis **Kendali OS**.
+3. Minta tugasnya, misal "cek info sistem laptopku" atau "baca file
+   Documents\\catatan.txt lalu ringkas". File/shell langsung lewat tool
+   `os_*`; aksi berisiko memunculkan kartu approval — baca perintah
+   persisnya sebelum Izinkan.
+
+### VS Code opsional (hanya bila kamu mau tool editornya)
+
+VS Code tidak terdaftar secara default dan `vscode_mcp.py` pindah ke
+`optional/`. Mengaktifkannya: klik ikon NexusAgent → **Lanjutan** →
+nyalakan toggle **VS Code (opsional)**, lalu buka folder project di
+VS Code dan pilih target VS Code di bar. Matikan toggle-nya untuk
+kembali standalone murni. Config lama yang sudah punya entry `vscode`
+tidak dihapus diam-diam oleh setup — entry itu tetap jalan sampai kamu
+matikan sendiri lewat toggle. Entry custom buatanmu sendiri juga tidak
+pernah dihapus toggle; edit `config.json` manual untuk yang itu.
+Detail: `optional/README.md`.
 
 ## Cara pakai — target Roblox Studio
 
@@ -100,7 +117,7 @@ disarankan supaya tidak ada keraguan jalur mana yang jalan.
    entry `roblox` ke `config.json`). Di jendela start.bat harus muncul
    `roblox MCP configured: ...\StudioMCP.exe --stdio`. Kalau muncul
    "Roblox Studio not found", Studio belum terinstall / path-nya beda —
-   VS Code tetap bisa dipakai.
+   Kendali OS standalone tetap jalan penuh.
 4. Di tab muse.ai, di bar pilih target **Roblox Studio**, klik **Start**.
 5. Minta ipayy bikin/ubah game-nya. Ia akan memanggil `list_commands`
    untuk target Roblox dulu.
@@ -139,21 +156,21 @@ ulang `start.bat` setelah Studio update supaya path MCP-nya segar.
 - **Target Roblox Studio ada tapi offline**: Studio belum dibuka, place
   belum dibuka, atau "Enable Studio as MCP server" belum dinyalakan.
   Restart `start.bat` setelah menyalakannya.
-- **VS Code target tidak menemukan workspace**: buka folder project di
-  VS Code dulu, baru klik Start di bar.
+- **Target VS Code opsional tidak menemukan workspace**: itu hanya
+  untuk target tambahan VS Code — buka folder project di VS Code dulu.
+  Target default Kendali OS tidak butuh itu.
 - **Pesan bootstrap tidak terkirim**: composer muse.ai tidak terdeteksi.
   Jalankan `__zsMuseDiag()` dan kirim laporannya.
 
 ## Keamanan singkat
 
 - Siapa pun yang bisa menulis perintah di chat yang sedang Start bisa
-  menjalankan tool di target terpilih (termasuk terminal VS Code). Jangan
+  menjalankan tool kendali OS (termasuk shell yang kamu approve). Jangan
   Start di chat yang isinya dari orang lain, dan Stop setelah selesai.
 - Periksa diff/commit sebelum menerima perubahan besar; agent ini bekerja
-  di workspace yang sedang terbuka di VS Code / place yang terbuka di
-  Studio, bukan seluruh laptop — tapi terminal VS Code tetap bisa
-  menjangkau file di luar workspace, jadi perlakukan seperti memberi akses
-  terminal.
+  di folder yang kamu izinkan di popup (default Documents + Downloads)
+  untuk tool file; shell yang kamu approve tetap bisa menjangkau lebih
+  jauh, jadi perlakukan approval shell seperti memberi akses terminal.
 
 ## Perfect-fit untuk install kamu saat ini (15 Des 2026)
 
@@ -393,3 +410,42 @@ seperti OpenClaw. Itu yang dibangun di v4.4.0.
   risiko eksekusi, jadi temuan berasal dari file root + docs resmi.
   Detail jujurnya di `ARSITEKTUR-OPENCLAW-LEVEL.md` §1.1. Tidak ada
   kode/branding OpenClaw yang disalin.
+
+## v4.5.0: standalone, tanpa ketergantungan VS Code
+
+Kamu menunjuk v4.4.0: "ini masih memanfaatkan vs code". Benar — setup
+mewajibkan server vscode, target default-nya VS Code, auto-start
+menunggu workspace editor, tile popup-nya VS Code. Semua itu dicabut:
+
+- **Setup**: `setup-config.ps1` tidak lagi mendaftarkan `vscode`;
+  config default hanya `os` (wajib) + `memory` (+ `roblox` bila Studio
+  terdeteksi). VS Code hanya via toggle popup Lanjutan atau
+  `setup-config.ps1 -EnableVsCode`. Config lama berisi `vscode` tidak
+  dihapus/diubah diam-diam.
+- **Default**: target bar = **Kendali OS**, auto-start hanya menunggu
+  bridge + `os` siap. Target tersimpan `vscode` yang servernya sudah
+  tidak ada otomatis pindah ke Kendali OS.
+- **Prompt agent** tidak lagi mengasumsikan VS Code/editor/workspace;
+  file dan shell langsung lewat `os_*` dengan approval tier yang sama.
+- **UI**: tile popup Bridge/Kendali OS/Roblox/GitHub; VS Code hanya
+  muncul sebagai toggle opsional di Lanjutan dan sebagai target bar
+  bila memang terkonfigurasi.
+- **Paket**: `vscode_mcp.py` pindah ke `optional/` (lihat
+  `optional/README.md`); paket utama tidak memuatnya di root.
+
+### Update dari v4.4.0 + uji standalone
+
+1. Tutup bridge lama (Ctrl+C), backup `config.json`, extract zip
+   v4.5.0 di `D:\LOL\Downloads\` Replace. File `vscode_mcp.py` lama
+   di root install-mu tidak tertimpa zip (zip tidak memuatnya di root);
+   boleh kamu hapus manual, atau biarkan — tidak dipakai default.
+2. **Tutup VS Code total.** Jalankan `start.bat`: console harus
+   mendaftarkan `os` + `memory` tanpa baris vscode (kecuali config
+   lamamu memang masih punya entry vscode — itu pilihanmu, matikan via
+   toggle popup bila mau standalone murni).
+3. Reload NexusAgent, pastikan versi **4.5.0** dan popup menulis
+   `bridge v3.11.0+muse-os-standalone`, tile kedua **Kendali OS**.
+4. Buka chat kosong muse.ai: harus auto-start dengan target Kendali
+   OS. Minta "cek info sistem laptopku" — harus jalan tanpa VS Code,
+   tanpa approval. Lalu shell di luar allowlist (kartu approval;
+   coba Tolak), terakhir Pause.

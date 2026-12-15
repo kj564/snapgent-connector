@@ -161,7 +161,10 @@
     try { chrome.storage.local.set({ [REMOTE_COMMANDS_KEY]: value }); } catch {}
     return value;
   }
-  let selectedTargetId = "none";
+  // v4.5.0 standalone: the default target is local OS control ("os").
+  // VS Code/Roblox/GitHub are optional extra targets the user picks
+  // explicitly; "none" only ever comes from an explicit user choice.
+  let selectedTargetId = "os";
   try {
     chrome.storage.local.get(TARGET_STORAGE_KEY, (result) => {
       const saved = result && result[TARGET_STORAGE_KEY];
@@ -1186,7 +1189,7 @@
         diag("bridge.preflightFail", { name, kind: (probe && probe.kind) || "none" });
         A._bridgeProbeOkAt = 0;
         ui.banner("warn", "Bridge offline",
-          "NexusAgent bridge is unreachable - start it and keep the selected target app open.");
+          "NexusAgent bridge is unreachable - start it (start.bat), then try again.");
         return ZS.FEEDBACK.bridgeOffline;
       }
       A._bridgeProbeOkAt = Date.now();
@@ -1226,14 +1229,14 @@
         .filter((sv) => (sv.id === selectedTargetId || sv.id === "os") && isMcpEnabled(sv.id));
       const lines = servers.length
         ? servers.map((sv) => {
-            const label = sv.id === "vscode"
-              ? "VS Code"
+            const label = sv.id === "os"
+              ? "Kendali OS (local OS control, os_* tools, sensitive actions need user approval)"
               : sv.id === "roblox" ? "Roblox Studio"
-              : sv.id === "os" ? "Local OS control (os_* tools, sensitive actions need user approval)"
+              : sv.id === "vscode" ? "VS Code (optional extra target)"
               : `${sv.id} (addon)`;
             return `- ${sv.id}: ${label} - ${sv.alive ? `${sv.tools || 0} commands available` : "offline (no tools)"}`;
           })
-        : ["- vscode: VS Code - unknown (bridge did not report server health)"];
+        : ["- unknown: bridge did not report server health"];
       return (
         `Output of 'list_mcp_servers':\n` +
         `Connected MCP servers (${lines.length}):\n${lines.join("\n")}\n` +
@@ -1241,11 +1244,12 @@
       );
     }
     // Virtual command: list available commands with full details. Defaults to
-    // the primary Roblox server - a DIFFERENT server's tools only ever show up
-    // if the model explicitly asks via {"server": "<id>"} (see list_mcp_servers).
+    // the selected target - standalone that is local OS control ("os"); a
+    // DIFFERENT server's tools only ever show up if the model explicitly asks
+    // via {"server": "<id>"} (see list_mcp_servers).
     if (name === "list_commands" || name === "list_tools") {
       await ensureTools();
-      const target = (selectedTargetId || "vscode").trim();
+      const target = (!selectedTargetId || selectedTargetId === "none" ? "os" : selectedTargetId).trim();
       const asked = typeof args.server === "string" ? args.server.trim() : "";
       // Isolation: only the server selected in the dropdown - plus the
       // always-available local-OS server "os" - can be listed. A request for
@@ -1528,7 +1532,7 @@
       }
     }
     if (r.kind === "timeout") {
-      return `ERROR: tool '${name}' timed out after ${name === "execute_luau" ? 20 : 120}s.\n${r.error}\nTry a shorter/simpler call or check that the selected target app is open and responsive.`;
+      return `ERROR: tool '${name}' timed out after ${name === "execute_luau" ? 20 : 120}s.\n${r.error}\nTry a shorter/simpler call or check that the bridge and the selected target are responsive.`;
     }
     if (name === "execute_luau") {
       const err = r.error || "";
@@ -2521,7 +2525,7 @@
   }
 
   function systemPrompt() {
-    const osNote = isMcpEnabled("os") &&
+    const osNote = selectedTargetId !== "os" && isMcpEnabled("os") &&
         (osTools().length || (A.bridge && A.bridge.os && A.bridge.os.enabled))
       ? "\n\nLOCAL OS CONTROL: tools named os_* (server \"os\") control the user's own computer and are always available alongside the selected target - call list_commands to see them. Sensitive os_* actions trigger an approval card in the NexusAgent bar/popup that ONLY the user can approve: never ask the user to type approval in chat. If an os_* call is denied or expires, do not retry it; explain briefly and ask what to do instead."
       : "";
@@ -3744,8 +3748,9 @@
           <button id="zs-stop" hidden>■ Stop</button>
           <div class="zs-target-wrap" title="Choose which MCP server receives commands">
             <select id="zs-target" aria-label="MCP target" hidden tabindex="-1">
+              <option value="os">Kendali OS</option>
+              <option value="roblox">Roblox Studio</option>
               <option value="none">None</option>
-              <option value="vscode">VS Code</option>
             </select>
             <button id="zs-target-btn" type="button" aria-haspopup="listbox" aria-label="Choose MCP target"><span id="zs-target-name"></span></button>
             <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
@@ -3956,6 +3961,16 @@
       // A server we just added/removed but the bridge hasn't reported back on
       // yet (mid-restart) - still show it, health unknown, so it doesn't blink
       // out of the list during the few seconds the bridge is restarting.
+      // Builtin ids never resurrect from the display-name cache: os/roblox are
+      // fixed options, and vscode (optional since v4.5.0) must disappear from
+      // the selector once its toggle is off - a stale cache entry from the
+      // v4.4 self-heal would otherwise keep offering it forever.
+      const BUILTIN_IDS = ["os", "roblox", "vscode", "memory"];
+      const pruned = customMcpServers.filter((s) => !BUILTIN_IDS.includes(s.id));
+      if (pruned.length !== customMcpServers.length) {
+        customMcpServers = pruned;
+        saveCustomMcpServers();
+      }
       for (const s of customMcpServers) {
         if (!merged.some((m) => m.id === s.id)) merged.push({ ...s, alive: undefined, tools: undefined });
       }
@@ -3963,6 +3978,8 @@
     }
 
     function getTargetName(id = selectedTargetId) {
+      if (id === "os") return "Kendali OS";
+      if (id === "roblox") return "Roblox Studio";
       if (id === "none") return "None";
       if (id === "vscode") return "VS Code";
       const server = mergedMcpServers().find((item) => item.id === id);
@@ -3973,17 +3990,25 @@
 
     function setTarget(id = selectedTargetId) {
       if (!targetSelect) return;
+      // Standalone order: Kendali OS first, then Roblox, then only servers
+      // that are really configured (bridge servers / custom list - VS Code
+      // appears here ONLY when it is actually configured, never hardcoded),
+      // and "none" last.
+      const seen = new Set();
+      const configured = mergedMcpServers()
+        .filter((server) => !["os", "roblox", "none"].includes(server.id) && isMcpEnabled(server.id))
+        .map((server) => ({ id: server.id, name: getTargetName(server.id) }))
+        .filter((option) => !seen.has(option.id) && seen.add(option.id));
       const options = [
-        { id: "none", name: "None" },
-        { id: "vscode", name: "VS Code" },
+        { id: "os", name: "Kendali OS" },
         { id: "roblox", name: "Roblox Studio" },
-        { id: "effectcraft", name: "EffectCraft" },
-        ...mergedMcpServers()
-          .filter((server) => !["vscode", "roblox", "effectcraft"].includes(server.id))
-          .map((server) => ({ id: server.id, name: getTargetName(server.id) })),
-      ].filter((option) => option.id === "none" || isMcpEnabled(option.id));
+        ...configured,
+        { id: "none", name: "None" },
+      ];
       if (!options.some((option) => option.id === id)) {
-        options.push({ id, name: getTargetName(id) });
+        // Keep a saved-but-currently-unavailable target selectable/displayed
+        // (e.g. bridge still offline); it sits before "none", never first.
+        options.splice(options.length - 1, 0, { id, name: getTargetName(id) });
       }
       const optionsKey = options.map((option) => `${option.id}:${option.name}`).join("|");
       if (targetSelect.dataset.optionsKey !== optionsKey) {
@@ -4049,7 +4074,8 @@
     // ── MCP settings popup (toggle which servers are enabled) ───────────────
     function allMcpOptions() {
       const base = [
-        { id: "vscode", name: "VS Code" },
+        { id: "os", name: "Kendali OS" },
+        { id: "roblox", name: "Roblox Studio" },
       ];
       const extra = mergedMcpServers()
         .filter((s) => !base.some((b) => b.id === s.id))
@@ -4711,6 +4737,20 @@
 
     function setStatus(s) {
       A.bridge = s;
+      // v4.5.0 migration: a saved "vscode" target whose server is no longer
+      // configured (bridge connected, server list known, no vscode id in it)
+      // moves to standalone Kendali OS and persists - VS Code is optional
+      // now, so a stale selection must not gate the agent. While the bridge
+      // is offline or health is unknown, the saved choice is left alone.
+      if (selectedTargetId === "vscode" && s && s.connected &&
+          Array.isArray(s.servers) &&
+          !s.servers.some((item) => item && item.id === "vscode")) {
+        selectedTargetId = "os";
+        refreshActiveToolNames();
+        try { chrome.storage.local.set({ [TARGET_STORAGE_KEY]: "os" }); } catch {}
+        setTarget("os");
+        diag("target.migrated", { from: "vscode", to: "os" });
+      }
       if (!bar) return;
       const servers = s.servers || [];
       if (selectedTargetId !== "roblox") {
@@ -5720,6 +5760,14 @@
     if (!b.connected) return false;
     const servers = b.servers || [];
     const sel = servers.find((x) => x.id === selectedTargetId);
+    if (selectedTargetId === "os") {
+      // Standalone default: ready as soon as the bridge is connected and the
+      // os server is alive with tools - never waits for VS Code or Roblox.
+      const osInfo = b.os || {};
+      const osToolCount = (sel && sel.tools) || osInfo.tools ||
+        activeTools().filter((t) => t.server === "os").length;
+      return !!sel && !!sel.alive && osToolCount > 0;
+    }
     if (selectedTargetId === "roblox") {
       const robloxReady = !!sel && !!sel.alive && b.studio !== false &&
         ((sel.tools || 0) > 0 || activeTools().length > 0);

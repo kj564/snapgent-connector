@@ -42,7 +42,8 @@ STREAM_BACKLOG = 200
 
 # WebSocket origin policy. A browser always sends an Origin header on the handshake, so
 # without a check any page the user has open could connect to ws://127.0.0.1:PORT and
-# run MCP tools, including run_command and write_file through the VS Code server. Only
+# run MCP tools, including local OS control (the standalone default since v4.5.0) and,
+# only if the user explicitly enabled it, the optional VS Code server. Only
 # extension origins are accepted. Requests without an Origin (CLI clients, tests,
 # native apps) are allowed because they are not cross-site browser requests.
 EXTENSION_ORIGIN_SCHEMES = ("chrome-extension", "moz-extension", "safari-web-extension")
@@ -183,9 +184,9 @@ es.onmessage=()=>{};
 poll(); setInterval(poll,1000);
 </script></body></html>"""
 MCP_PROTOCOL_VERSION = "2024-11-05"
-BRIDGE_VERSION = "3.10.0+muse-os"  # package v4.4.0: local-tab OS control
+BRIDGE_VERSION = "3.11.0+muse-os-standalone"  # package v4.5.0: standalone, VS Code optional
 
-# --- OS control (v4.4.0) -----------------------------------------------------
+# --- OS control (v4.4.0; standalone default since v4.5.0) --------------------
 # The "os" MCP server (os_mcp.py) gives the agent local OS control through the
 # extension tab only: no relay, no daemon, no cloud. This bridge is the policy
 # gate in front of it - os_policy.classify() decides auto / approval / deny per
@@ -193,7 +194,12 @@ BRIDGE_VERSION = "3.10.0+muse-os"  # package v4.4.0: local-tab OS control
 # websocket, and every decision lands in a hash-chained audit log. If
 # os_policy is missing or broken the gate fails CLOSED: os tools are refused,
 # never waved through.
+# "vscode" stays protected even though it is optional since v4.5.0: the
+# generic add_server/remove_server path must never overwrite or delete it.
+# The only runtime switch is toggle_vscode_server, where the bridge itself
+# composes the fixed entry (see _toggle_vscode_server).
 PROTECTED_SERVER_IDS = ("roblox", "vscode", "memory", "os")
+VSCODE_SERVER_ID = "vscode"
 OS_SERVER_ID = "os"
 AUDIT_PATH = ROOT / "logs" / "audit.jsonl"
 AUDIT_GENESIS_PREV = "0" * 64
@@ -1839,6 +1845,8 @@ class Bridge:
                     "chainOk": chain_ok,
                 },
             )
+        elif kind == "toggle_vscode_server":
+            await self._toggle_vscode_server(websocket, request)
         elif kind == "add_server":
             await self._change_server(websocket, request, remove=False)
         elif kind == "remove_server":
@@ -2232,6 +2240,163 @@ class Bridge:
         ):
             return False, studio_proc, studio_proc
         return True, True, studio_proc
+
+    @staticmethod
+    def _is_owned_vscode_entry(entry: Any) -> bool:
+        """True only for a vscode entry Snapgent itself would have written.
+
+        Owned = args mention vscode_mcp.py (optional/ or old root layout, any
+        Python command) or the command basename is vscode_mcp.exe (old
+        release). Anything else is a custom user entry the toggle must never
+        overwrite or delete.
+        """
+        if not isinstance(entry, dict):
+            return False
+        command = entry.get("command")
+        if isinstance(command, str):
+            basename = re.split(r"[\\/]", command.strip())[-1].lower()
+            if basename == "vscode_mcp.exe":
+                return True
+        args = entry.get("args")
+        return isinstance(args, list) and any(
+            isinstance(arg, str) and "vscode_mcp.py" in arg.lower() for arg in args
+        )
+
+    async def _toggle_vscode_server(
+        self, websocket: Any, request: Dict[str, Any]
+    ) -> None:
+        """Enable/disable the OPTIONAL VS Code server (v4.5.0 standalone).
+
+        The extension only sends {enabled: bool}; the bridge composes the
+        fixed entry itself (sys.executable + optional/vscode_mcp.py, old
+        root vscode_mcp.py as fallback), so this can never become a generic
+        add_server: no caller-supplied command/args/env is accepted, and
+        "vscode" stays in PROTECTED_SERVER_IDS for the generic path.
+        Disabling removes the entry only when it is ours; a custom user
+        entry is refused with a manual-edit message and left untouched.
+        """
+        request_id = request.get("id")
+        enabled = request.get("enabled")
+        # Best-known current state for error replies; refined from config
+        # once it has been read.
+        vscode_state = VSCODE_SERVER_ID in self.servers
+        if not isinstance(enabled, bool):
+            await self._send_client(
+                websocket,
+                {
+                    "type": "server_changed",
+                    "id": request_id,
+                    "ok": False,
+                    "vscode": vscode_state,
+                    "error": "toggle_vscode_server membutuhkan enabled: true atau false.",
+                },
+            )
+            return
+        changed = False
+        try:
+            async with self._config_lock:
+                config = _read_config_document()
+                servers = config.setdefault("mcpServers", {})
+                if not isinstance(servers, dict):
+                    raise RuntimeError("mcpServers must be a JSON object.")
+                existing = servers.get(VSCODE_SERVER_ID)
+                vscode_state = existing is not None
+                if enabled:
+                    if existing is not None and not self._is_owned_vscode_entry(existing):
+                        raise RuntimeError(
+                            "Entry 'vscode' di config.json adalah custom (bukan buatan "
+                            "Snapgent), jadi tidak ditimpa. Edit config.json manual "
+                            "untuk mengubahnya."
+                        )
+                    script = next(
+                        (
+                            candidate
+                            for candidate in (
+                                ROOT / "optional" / "vscode_mcp.py",
+                                ROOT / "vscode_mcp.py",
+                            )
+                            if candidate.is_file()
+                        ),
+                        None,
+                    )
+                    if script is None:
+                        raise RuntimeError(
+                            "optional/vscode_mcp.py tidak ditemukan (juga tidak ada "
+                            "vscode_mcp.py di root paket), jadi server VS Code opsional "
+                            "tidak bisa diaktifkan. Download ulang paket v4.5.0 lengkap, "
+                            "atau biarkan nonaktif - kendali OS berjalan penuh tanpa VS Code."
+                        )
+                    # Preserve env from our own previous entry (e.g. a pinned
+                    # ZS_WORKSPACE); command/args are always the fixed pair.
+                    env = existing.get("env") if isinstance(existing, dict) else None
+                    entry = {
+                        "command": sys.executable,
+                        "args": [str(script)],
+                        "env": dict(env) if isinstance(env, dict) else {},
+                    }
+                    if existing != entry:
+                        servers[VSCODE_SERVER_ID] = entry
+                        changed = True
+                else:
+                    if existing is None:
+                        changed = False  # already off: idempotent no-op
+                    elif not self._is_owned_vscode_entry(existing):
+                        raise RuntimeError(
+                            "Entry 'vscode' di config.json adalah custom (bukan buatan "
+                            "Snapgent), jadi tidak dihapus. Edit config.json manual "
+                            "untuk menonaktifkannya."
+                        )
+                    else:
+                        del servers[VSCODE_SERVER_ID]
+                        changed = True
+                if changed:
+                    _atomic_write_json(CONFIG_PATH, config)
+                    self._os_config_cache = None
+        except (OSError, RuntimeError) as error:
+            await self._send_client(
+                websocket,
+                {
+                    "type": "server_changed",
+                    "id": request_id,
+                    "ok": False,
+                    "vscode": vscode_state,
+                    "error": str(error),
+                },
+            )
+            return
+        vscode_state = enabled
+        if changed:
+            try:
+                await self.stop_servers()
+                await self.start_servers()
+            except (OSError, RuntimeError) as error:
+                await self.broadcast(self._connected_message())
+                await self._send_client(
+                    websocket,
+                    {
+                        "type": "server_changed",
+                        "id": request_id,
+                        "ok": False,
+                        "vscode": vscode_state,
+                        "error": f"Config tersimpan, tetapi restart server gagal: {error}",
+                    },
+                )
+                return
+        log(
+            f"[vscode] optional VS Code server "
+            f"{'enabled' if enabled else 'disabled'} via toggle (changed={changed})"
+        )
+        await self.broadcast(self._connected_message())
+        await self._send_client(
+            websocket,
+            {
+                "type": "server_changed",
+                "id": request_id,
+                "ok": True,
+                "vscode": vscode_state,
+                "restarting": False,
+            },
+        )
 
     async def _change_server(
         self, websocket: Any, request: Dict[str, Any], remove: bool

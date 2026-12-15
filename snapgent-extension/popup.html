@@ -13,7 +13,7 @@
     header{display:flex;align-items:baseline;justify-content:space-between}
     h1{margin:0;font-size:15px;font-weight:700}
     .ver{font-size:10px;color:var(--muted)}
-    /* Status sekali lihat: Bridge / VS Code / Roblox / GitHub */
+    /* Status sekali lihat: Bridge / Kendali OS / Roblox / GitHub */
     .tiles{display:grid;grid-template-columns:1fr 1fr;gap:8px}
     .tile{min-width:0;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:10px 12px}
     .tile .name{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:650}
@@ -66,6 +66,7 @@
     details.advanced summary{font-size:11px;color:var(--muted);cursor:pointer;text-align:center;padding:2px}
     details.advanced .row2{margin-top:8px}
     details.advanced .conn-hint{text-align:center}
+    details.advanced .toggle-row{text-align:left}
     code{padding:1px 5px;border-radius:4px;background:rgba(255,255,255,.08);font-size:10.5px}
     /* Kendali OS + approval (v4.4.0) */
     .os-card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:12px}
@@ -124,8 +125,8 @@
     <section class="tiles" aria-label="Status koneksi">
       <div class="tile"><div class="name"><span class="dot" id="dot-bridge"></span>Bridge</div>
         <div class="sub" id="sub-bridge">…</div></div>
-      <div class="tile"><div class="name"><span class="dot" id="dot-vscode"></span>VS Code</div>
-        <div class="sub" id="sub-vscode">…</div></div>
+      <div class="tile"><div class="name"><span class="dot" id="dot-os"></span>Kendali OS</div>
+        <div class="sub" id="sub-os">…</div></div>
       <div class="tile"><div class="name"><span class="dot" id="dot-roblox"></span>Roblox Studio</div>
         <div class="sub" id="sub-roblox">…</div></div>
       <div class="tile"><div class="name"><span class="dot" id="dot-github"></span>GitHub</div>
@@ -144,7 +145,7 @@
         <div class="os-status" id="os-status">Memuat…</div>
         <label class="toggle-row">
           <span class="t-main">Auto-start agent
-            <span class="t-sub">Chat kosong langsung mulai sendiri saat bridge + target siap.</span></span>
+            <span class="t-sub">Chat kosong langsung mulai sendiri saat bridge + kendali OS siap.</span></span>
           <input type="checkbox" id="auto-start" checked />
         </label>
         <button id="os-pause" disabled>⏸ Pause kendali OS</button>
@@ -226,11 +227,16 @@
 
     <details class="advanced" id="advanced">
       <summary>Lanjutan</summary>
+      <label class="toggle-row">
+        <span class="t-main">VS Code (opsional)
+          <span class="t-sub">Tambahan saja — agent standalone tanpa VS Code. Aktifkan hanya bila mau tool editor VS Code.</span></span>
+        <input type="checkbox" id="vscode-toggle" disabled />
+      </label>
       <div class="row2">
         <button id="restart">⟳ Restart MCP</button>
         <button id="settings">⚙ Pengaturan di tab AI</button>
       </div>
-      <div class="conn-hint">Bridge lokal: jalankan <code>start.bat</code>. GitHub MCP tidak butuh bridge, cukup PAT.</div>
+      <div class="conn-hint">Bridge lokal: jalankan <code>start.bat</code> — kendali OS standalone, tanpa VS Code. GitHub MCP tidak butuh bridge, cukup PAT.</div>
       <div class="audit-head" id="audit-head">Audit OS terakhir</div>
       <div id="audit-list"></div>
     </details>

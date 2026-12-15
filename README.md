@@ -344,8 +344,8 @@ GPL-3.0-or-later
   DOM detection is heuristic and not yet live-verified; run
   `__zsMuseDiag()` in the tab console for a structure-only report if
   sending/reading fails.
-- **Roblox Studio** is an active MCP target again next to VS Code
-  (default). `setup-config.ps1` detects
+- **Roblox Studio** is an optional MCP target next to the default
+  Kendali OS target (v4.5.0 standalone; VS Code is optional too). `setup-config.ps1` detects
   `%LOCALAPPDATA%\Roblox\Versions\version-*\StudioMCP.exe` and writes the
   `roblox` entry to `config.json`; in Studio enable
   **Assistant > Manage MCP Servers > Enable Studio as MCP server** and
@@ -365,3 +365,16 @@ input) gated by tiered approval in the bridge (`os_policy.py`), a
 hash-chained audit log, opt-in screenshot/input (default off), and a
 Pause kill switch in the popup. Destructive/sensitive actions are never
 auto-approved. See `ARSITEKTUR-OPENCLAW-LEVEL.md` and `PANDUAN-IMI.md`.
+
+## v4.5.0 — standalone, no VS Code dependency (2026-12-15)
+
+VS Code is no longer a requirement, the default target, or the UI centre.
+Default config is only `os` (18 `os_*` tools) + `memory` (+ `roblox` when
+Studio is detected); the bar target defaults to **Kendali OS** and
+auto-start waits only for bridge + OS. `vscode_mcp.py` moved to
+`optional/` and registers only via the popup Advanced toggle
+"VS Code (opsional)" or `setup-config.ps1 -EnableVsCode`. Existing
+configs that already contain a `vscode` entry keep working untouched;
+custom entries are never removed by the toggle. Approval tiers, audit
+log, and Pause from v4.4.0 are unchanged. Standalone proof:
+`python3 tests/test-standalone.py`.

@@ -30,10 +30,23 @@ function render(s) {
     s.connected ? `${s.tools || 0} tools total`
       : s.reconnecting && (s.reconnectInMs || 0) <= 6000 ? "menyambung ulang…"
       : "mati — jalankan start.bat");
-  const vscode = byId.vscode;
-  setTile("vscode", vscode && vscode.alive ? "ok" : s.connected ? "warn" : "bad",
-    vscode && vscode.alive ? `${vscode.tools} tools`
-      : s.connected ? "buka folder project di VS Code" : "bridge offline");
+  const osServer = byId.os;
+  const osInfo = s.os || {};
+  const osAlive = osServer ? !!osServer.alive : !!osInfo.enabled;
+  const osTools = (osServer && osServer.tools != null) ? osServer.tools : (osInfo.tools || 0);
+  setTile("os",
+    !s.connected ? "bad" : osInfo.paused ? "warn" : osAlive ? "ok" : "warn",
+    !s.connected ? "bridge offline"
+      : osInfo.paused ? `dijeda · ${osTools} tools`
+      : osAlive ? `${osTools} tools`
+      : osInfo.enabled === false ? "nonaktif di bridge"
+      : "belum siap — cek start.bat");
+  // Toggle VS Code opsional (Lanjutan): checked bila servernya terkonfigurasi.
+  const vscodeToggle = document.getElementById("vscode-toggle");
+  if (vscodeToggle && !vscodeToggleBusy) {
+    vscodeToggle.checked = !!byId.vscode;
+    vscodeToggle.disabled = !s.connected;
+  }
   const roblox = byId.roblox;
   setTile("roblox",
     s.studio ? "ok" : (roblox && roblox.alive) || s.studioApp || s.studioProc ? "warn" : "bad",
@@ -50,9 +63,9 @@ function render(s) {
   renderOs(s);
   const hint = document.getElementById("state-hint");
   hint.textContent = !s.connected
-    ? "Bridge offline: VS Code/Roblox tidak bisa dipakai. GitHub MCP tetap bisa connect tanpa bridge."
+    ? "Bridge offline: kendali OS/Roblox tidak bisa dipakai. Jalankan start.bat. GitHub MCP tetap bisa connect tanpa bridge."
     : !(s.tools > 0)
-      ? "Belum ada tools. Buka folder di VS Code, atau tambah preset GitHub."
+      ? "Belum ada tools. Pastikan bridge dari start.bat jalan dan kendali OS aktif, atau klik + Tambah → GitHub."
       : "";
 
   // Render connector list in the connectors section
@@ -85,7 +98,8 @@ function render(s) {
       connList.querySelectorAll(".conn-remove").forEach((btn) => {
         btn.addEventListener("click", () => {
           const id = btn.dataset.id;
-          if (id === "vscode") return; // can't remove vscode
+          // os = inti standalone; vscode diatur toggle Lanjutan, bukan ✕ ini.
+          if (id === "os" || id === "vscode") return;
           if (!confirm(`Hapus connector "${id}"? Token tersimpannya ikut terhapus.`)) return;
           chrome.runtime.sendMessage({ type: "remove_server", server_id: id }, () => {
             setTimeout(refresh, 1000);
@@ -102,6 +116,7 @@ function refresh() {
 
 // ── Kendali OS lokal + approval + audit (v4.4.0) ─────────────────────────
 let lastStatus = null;
+let vscodeToggleBusy = false;
 let osConfig = null;        // last get_os_config result (null = not loaded)
 let osConfigLoading = false;
 let rootsDirty = false;
@@ -223,6 +238,27 @@ async function saveOsConfig(patch, doneText) {
     if (lastStatus) renderOs(lastStatus); // revert toggles to known state
   }
 }
+// VS Code opsional: background menambah/menghapus server "vscode" di bridge.
+// Agent standalone tanpa ini; error ditampilkan dan checkbox dikembalikan.
+$("vscode-toggle").addEventListener("change", async (e) => {
+  const enabled = e.target.checked;
+  vscodeToggleBusy = true;
+  e.target.disabled = true;
+  const r = await sendBg({ type: "toggle_vscode_server", enabled });
+  vscodeToggleBusy = false;
+  if (!r || r.ok === false) {
+    e.target.checked = !enabled;
+    const errText = "Gagal " + (enabled ? "mengaktifkan" : "mematikan") +
+      " VS Code (opsional): " + ((r && r.error) || "bridge tidak menjawab");
+    osMsg(errText, false);
+    const hint = document.getElementById("state-hint");
+    if (hint) hint.textContent = errText;
+  } else {
+    if (typeof r.vscode === "boolean") e.target.checked = r.vscode;
+    osMsg(enabled ? "VS Code (opsional) diaktifkan." : "VS Code (opsional) dimatikan.", true);
+  }
+  refresh();
+});
 $("auto-start").addEventListener("change", (e) => {
   chrome.storage.local.set({ zsAutoStart: e.target.checked });
 });
