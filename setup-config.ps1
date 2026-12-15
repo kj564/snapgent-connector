@@ -1,5 +1,6 @@
 param(
-    [string]$ConfigPath = (Join-Path $PSScriptRoot "config.json")
+    [string]$ConfigPath = (Join-Path $PSScriptRoot "config.json"),
+    [string]$RobloxVersionsPath = (Join-Path $env:LOCALAPPDATA "Roblox\Versions")
 )
 
 $ErrorActionPreference = "Stop"
@@ -89,8 +90,72 @@ foreach ($target in $targets) {
     Write-Host "$($target.Id) MCP configured: $($launcher.Command) $($launcher.Args -join ' ')"
 }
 
+
+# --- Roblox Studio MCP (optional target, reactivated 2026-12-15) -------------
+# Studio installs its MCP executable under a version-* folder that changes on
+# every Studio update, so re-detect it on every start.bat run. The entry is
+# only written when StudioMCP.exe is found; a custom user entry (command
+# basename other than StudioMCP.exe) is never overwritten, and a stale
+# StudioMCP.exe entry is removed when Studio is no longer installed.
+# Roblox is optional: never throw here, VS Code must keep working.
+try {
+    $studioMcp = Get-ChildItem -Path (Join-Path $RobloxVersionsPath "version-*\StudioMCP.exe") -File -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending |
+        Select-Object -First 1
+    # Fallback: some Studio installs only ship %LOCALAPPDATA%\Roblox\mcp.bat.
+    # The bridge spawns servers without a shell, so a .bat must go through
+    # cmd.exe /c; StudioMCP.exe --stdio above is always preferred.
+    $studioMcpBat = Join-Path $env:LOCALAPPDATA "Roblox\mcp.bat"
+    if (-not $studioMcp -and (Test-Path -LiteralPath $studioMcpBat -PathType Leaf)) {
+        $studioMcp = Get-Item -LiteralPath $studioMcpBat
+    }
+    $existingRoblox = $configuration.mcpServers.PSObject.Properties["roblox"]
+    $existingIsOurs = (-not $existingRoblox) -or (-not $existingRoblox.Value.command) -or `
+        ([System.IO.Path]::GetFileName([string]$existingRoblox.Value.command) -ieq "StudioMCP.exe") -or `
+        ((@($existingRoblox.Value.args) -join " ") -like "*Roblox\mcp.bat*")
+    if ($studioMcp -and $existingIsOurs) {
+        if ($studioMcp.Extension -ieq ".bat") {
+            $robloxEntry = [pscustomobject]@{
+                command = "cmd.exe"
+                args    = @("/c", $studioMcp.FullName)
+                env     = [pscustomobject]@{}
+            }
+        }
+        else {
+            $robloxEntry = [pscustomobject]@{
+                command = $studioMcp.FullName
+                args    = @("--stdio")
+                env     = [pscustomobject]@{}
+            }
+        }
+        if ($existingRoblox) {
+            $configuration.mcpServers.roblox = $robloxEntry
+        }
+        else {
+            Add-Member -InputObject $configuration.mcpServers -NotePropertyName "roblox" -NotePropertyValue $robloxEntry
+        }
+        Write-Host "roblox MCP configured: $($robloxEntry.command) $($robloxEntry.args -join ' ')"
+        Write-Host "In Roblox Studio: Assistant > Manage MCP Servers > Enable Studio as MCP server, then open a place."
+    }
+    elseif ($studioMcp) {
+        Write-Host "Keeping your custom 'roblox' MCP entry."
+    }
+    else {
+        if ($existingRoblox -and $existingIsOurs) {
+            $configuration.mcpServers.PSObject.Properties.Remove("roblox")
+            Write-Host "roblox MCP removed (StudioMCP.exe not found; stale entry cleaned)."
+        }
+        else {
+            Write-Host "roblox MCP skipped (Roblox Studio not found; VS Code remains available)."
+        }
+    }
+}
+catch {
+    Write-Host "roblox MCP detection skipped: $($_.Exception.Message)"
+}
+
 $json = ConvertTo-Json -InputObject $configuration -Depth 20
 $utf8WithoutBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText($ConfigPath, "$json`n", $utf8WithoutBom)
 
-Write-Host "Open a project in VS Code before starting the agent from the chat bar."
+Write-Host "Open a project in VS Code (default target), or open a place in Roblox Studio and pick the Roblox Studio target in the chat bar."

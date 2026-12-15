@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const SUPPORTED_HOSTS = [
-  "www.meta.ai", "meta.ai",
+  "www.meta.ai", "meta.ai", "muse.ai", "www.muse.ai",
 ];
 const DEFAULT_AI_URL = "https://www.meta.ai/";
 

@@ -27,7 +27,7 @@ let currentUrlIndex = 0;
 // Chat sites where a NexusAgent provider content script runs. Status pushes go
 // to every tab matching these. Add the new provider's URL pattern here (and in
 // manifest.json content_scripts + host_permissions) when integrating another AI.
-const PROVIDER_URLS = ["https://www.meta.ai/*", "https://meta.ai/*"];
+const PROVIDER_URLS = ["https://www.meta.ai/*", "https://meta.ai/*", "https://muse.ai/*", "https://www.muse.ai/*"];
 
 const RECONNECT_MIN = 1000;
 const RECONNECT_MAX = 5000;

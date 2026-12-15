@@ -1,18 +1,22 @@
 {
   "manifest_version": 3,
   "name": "NexusAgent",
-  "version": "4.0.0",
-  "description": "Turn Meta AI into a fully autonomous VS Code agent with file, terminal, and git access. Claude Code compatible.",
+  "version": "4.1.0",
+  "description": "Turn Meta AI or Muse (muse.ai) into a VS Code / Roblox Studio agent through a local bridge.",
   "browser_specific_settings": {
     "gecko": {
       "id": "nexusagent@connector.local",
       "strict_min_version": "128.0"
     }
   },
-  "permissions": ["storage"],
+  "permissions": [
+    "storage"
+  ],
   "host_permissions": [
     "https://www.meta.ai/*",
     "https://meta.ai/*",
+    "https://www.muse.ai/*",
+    "https://muse.ai/*",
     "http://127.0.0.1/*",
     "http://localhost/*"
   ],
@@ -21,7 +25,10 @@
   },
   "background": {
     "service_worker": "background.js",
-    "scripts": ["core/guard.js", "background.js"]
+    "scripts": [
+      "core/guard.js",
+      "background.js"
+    ]
   },
   "icons": {
     "16": "icon.png",
@@ -39,9 +46,39 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://www.meta.ai/*", "https://meta.ai/*"],
-      "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "providers/meta.js", "core/main.js"],
-      "css": ["overlay.css"],
+      "matches": [
+        "https://www.meta.ai/*",
+        "https://meta.ai/*"
+      ],
+      "js": [
+        "core/config.js",
+        "core/antislop-data.js",
+        "core/parser.js",
+        "core/guard.js",
+        "providers/meta.js",
+        "core/main.js"
+      ],
+      "css": [
+        "overlay.css"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://muse.ai/*",
+        "https://www.muse.ai/*"
+      ],
+      "js": [
+        "core/config.js",
+        "core/antislop-data.js",
+        "core/parser.js",
+        "core/guard.js",
+        "providers/muse.js",
+        "core/main.js"
+      ],
+      "css": [
+        "overlay.css"
+      ],
       "run_at": "document_idle"
     }
   ]

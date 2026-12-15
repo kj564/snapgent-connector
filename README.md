@@ -2,7 +2,7 @@
 
 # NexusAgent
 
-**Turn Meta AI into a fully autonomous VS Code agent**
+**Turn Meta AI or Muse (muse.ai) into a fully autonomous VS Code / Roblox Studio agent**
 
 File editing · Terminal access · Git operations · Claude Code compatible
 
@@ -190,7 +190,7 @@ Try these commands in Meta AI chat:
 If you had the old snapgentV3 installed:
 
 1. **Remove the old extension** from `chrome://extensions`
-2. **Clean up config.json**: open `config.json` in the repo folder. Remove any entries for `roblox`, `effectcraft`, `figcraft`, `rea`, or `word` from the `mcpServers` block. Keep only `vscode` and `memory`.
+2. **Clean up config.json**: open `config.json` in the repo folder. Remove any entries for `effectcraft`, `figcraft`, `rea`, or `word` from the `mcpServers` block. Keep `vscode`, `memory`, and `roblox` (Roblox Studio target, reactivated 2026-12-15; `setup-config.ps1` re-detects `StudioMCP.exe` on every `start.bat` run).
 3. **Load the new `snapgent-extension/` folder** (Step 5 above)
 4. **Run `start.bat`** — it reconfigures `config.json` with the new servers
 
@@ -333,3 +333,24 @@ Tests: `python -m unittest discover tests`
 ## License
 
 GPL-3.0-or-later
+
+
+## Muse provider + Roblox Studio target (2026-12-15)
+
+- **Muse (muse.ai)** is supported alongside Meta AI
+  (`snapgent-extension/providers/muse.js`). Open muse.ai as a normal
+  Chrome **tab** (not the Muse for Chrome side panel — content scripts do
+  not run there), pick a target in the bar, and click Start. The muse.ai
+  DOM detection is heuristic and not yet live-verified; run
+  `__zsMuseDiag()` in the tab console for a structure-only report if
+  sending/reading fails.
+- **Roblox Studio** is an active MCP target again next to VS Code
+  (default). `setup-config.ps1` detects
+  `%LOCALAPPDATA%\Roblox\Versions\version-*\StudioMCP.exe` and writes the
+  `roblox` entry to `config.json`; in Studio enable
+  **Assistant > Manage MCP Servers > Enable Studio as MCP server** and
+  open a place, then select the Roblox Studio target in the bar.
+  Note: `start.bat` prefers `bridge.exe` when present; the patched
+  `bridge.py` (Roblox status probe + security patches) only runs when
+  `bridge.exe` is absent/renamed and Python 3 is installed.
+- Indonesian install guide: see `PANDUAN-IMI.md`.
