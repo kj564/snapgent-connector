@@ -113,11 +113,29 @@ let studioProc = null;
 // bridge.exe doesn't support HTTP transport. So the extension's service worker
 // handles HTTP MCP servers directly via fetch(). This works with bridge.exe
 // (no Python needed) and with bridge.py.
-let httpServers = {}; // { id: { url, env, tools, alive, nextId } }
+let httpServers = {}; // { id: { url, env, tools, alive, nextId, error } }
+const httpFailureLogged = new Set(); // id|url|error already logged once
+let initHttpPromise = null;
+
+function validateHttpMcpUrl(raw) {
+  if (typeof ZSGuard !== "undefined" && ZSGuard.validateHttpMcpUrl) {
+    return ZSGuard.validateHttpMcpUrl(raw);
+  }
+  return { ok: false, error: "URL validator unavailable (core/guard.js not loaded)" };
+}
+function logHttpFailureOnce(serverId, url, message) {
+  const key = `${serverId}|${url}|${message}`;
+  if (httpFailureLogged.has(key)) return;
+  httpFailureLogged.add(key);
+  log(`[http-mcp] ${serverId} (${url}) not connected: ${message}. ` +
+      `Fix the URL, start that server, or remove this connector in the NexusAgent popup (\u2715) - it is kept in storage until you remove it.`);
+}
 
 async function httpMcpRequest(serverId, method, params, timeout = 30000) {
   const srv = httpServers[serverId];
   if (!srv) throw new Error(`Unknown HTTP server: ${serverId}`);
+  const checked = validateHttpMcpUrl(srv.url);
+  if (!checked.ok) throw new Error(`Invalid HTTP MCP URL for ${serverId}: ${checked.error}`);
   const isNotification = method.startsWith("notifications/");
   const payload = { jsonrpc: "2.0", method, params };
   if (!isNotification) {
@@ -155,37 +173,49 @@ async function httpMcpRequest(serverId, method, params, timeout = 30000) {
 }
 
 async function initHttpServer(serverId, config) {
-  if (!config.url) return false;
-  httpServers[serverId] = { url: config.url, env: config.env || {}, tools: [], alive: false, nextId: 1 };
+  const checked = validateHttpMcpUrl(config && config.url);
+  if (!checked.ok) {
+    httpServers[serverId] = { url: (config && config.url) || "", env: (config && config.env) || {},
+      tools: [], alive: false, nextId: 1, error: checked.error };
+    logHttpFailureOnce(serverId, httpServers[serverId].url, checked.error);
+    return false;
+  }
+  httpServers[serverId] = { url: checked.url, env: config.env || {}, tools: [], alive: false, nextId: 1, error: null };
   try {
     const result = await httpMcpRequest(serverId, "initialize", {
       protocolVersion: "2024-11-05",
       capabilities: {},
-      clientInfo: { name: "nexusagent-ext", version: "4.0.0" },
+      clientInfo: { name: "nexusagent-ext", version: "4.1.1" },
     }, 10000);
     await httpMcpRequest(serverId, "notifications/initialized", {}, 5000);
     const toolsResult = await httpMcpRequest(serverId, "tools/list", {}, 10000);
     httpServers[serverId].tools = toolsResult.tools || [];
     httpServers[serverId].alive = true;
+    httpServers[serverId].error = null;
+    for (const k of [...httpFailureLogged]) if (k.startsWith(serverId + "|")) httpFailureLogged.delete(k);
     log(`[http-mcp] ${serverId} connected: ${httpServers[serverId].tools.length} tools`);
     return true;
   } catch (e) {
     httpServers[serverId].alive = false;
-    log(`[http-mcp] ${serverId} failed: ${e.message}`);
+    httpServers[serverId].error = e.message || String(e);
+    logHttpFailureOnce(serverId, httpServers[serverId].url, httpServers[serverId].error);
     return false;
   }
 }
 
-async function initAllHttpServers() {
-  // Load HTTP server configs from chrome.storage
-  const data = await chrome.storage.local.get("httpMcpServers");
-  const saved = data.httpMcpServers || {};
-  for (const [id, config] of Object.entries(saved)) {
-    if (config.transport === "http" && config.url) {
-      await initHttpServer(id, config);
+function initAllHttpServers() {
+  if (initHttpPromise) return initHttpPromise;
+  initHttpPromise = (async () => {
+    const data = await chrome.storage.local.get("httpMcpServers");
+    const saved = data.httpMcpServers || {};
+    for (const [id, config] of Object.entries(saved)) {
+      if (config.transport === "http" && config.url) {
+        await initHttpServer(id, config);
+      }
     }
-  }
-  broadcastStatus();
+    broadcastStatus();
+  })().finally(() => { initHttpPromise = null; });
+  return initHttpPromise;
 }
 
 function getHttpTools() {
@@ -203,6 +233,7 @@ function getHttpTools() {
 function getHttpServersStatus() {
   return Object.entries(httpServers).map(([id, srv]) => ({
     id, alive: srv.alive, tools: srv.alive ? srv.tools.length : 0,
+    http: true, url: srv.url, error: srv.error || null,
   }));
 }
 
@@ -606,13 +637,19 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       }
       case "add_server": {
         if (msg.transport === "http" && msg.url) {
+          const checked = validateHttpMcpUrl(msg.url);
+          if (!checked.ok) {
+            sendResponse({ ok: false, error: `Invalid HTTP MCP URL: ${checked.error}` });
+            break;
+          }
+          msg.url = checked.url;
           // HTTP server: store in chrome.storage, init directly (no bridge needed)
           const data = await chrome.storage.local.get("httpMcpServers");
           const saved = data.httpMcpServers || {};
           saved[msg.server_id] = { transport: "http", url: msg.url, env: msg.env || {} };
           await chrome.storage.local.set({ httpMcpServers: saved });
           const ok = await initHttpServer(msg.server_id, saved[msg.server_id]);
-          sendResponse({ ok, error: ok ? null : "Failed to connect to HTTP MCP server" });
+          sendResponse({ ok, error: ok ? null : ((httpServers[msg.server_id] && httpServers[msg.server_id].error) || "Failed to connect to HTTP MCP server") + " (saved; remove it in the popup if it is stale)" });
         } else {
           // stdio server: forward to bridge
           const r = await send({
@@ -625,13 +662,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         break;
       }
       case "remove_server": {
-        // Check if it's an HTTP server
-        if (httpServers[msg.server_id]) {
+        // HTTP server in memory OR only in storage (stale config that
+        // never initialised): either way the popup \u2715 must clear it.
+        const storedData = await chrome.storage.local.get("httpMcpServers");
+        const storedSaved = storedData.httpMcpServers || {};
+        if (httpServers[msg.server_id] || storedSaved[msg.server_id]) {
           delete httpServers[msg.server_id];
-          const data = await chrome.storage.local.get("httpMcpServers");
-          const saved = data.httpMcpServers || {};
-          delete saved[msg.server_id];
-          await chrome.storage.local.set({ httpMcpServers: saved });
+          for (const k of [...httpFailureLogged]) if (k.startsWith(msg.server_id + "|")) httpFailureLogged.delete(k);
+          delete storedSaved[msg.server_id];
+          await chrome.storage.local.set({ httpMcpServers: storedSaved });
           sendResponse({ ok: true });
           broadcastStatus();
         } else {

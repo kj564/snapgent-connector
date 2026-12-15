@@ -3,6 +3,29 @@ const SUPPORTED_HOSTS = [
   "www.meta.ai", "meta.ai", "muse.ai", "www.muse.ai",
 ];
 const DEFAULT_AI_URL = "https://www.meta.ai/";
+function escapeHtml(v) {
+  return String(v == null ? "" : v).replace(/[&<>"']/g, (c) => (
+    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+// Same rule as core/guard.js validateHttpMcpUrl (popup cannot load guard
+// without another script tag; background re-validates before saving).
+function validateHttpMcpUrl(raw) {
+  let u;
+  try { u = new URL(String(raw || "").trim()); }
+  catch { return { ok: false, error: "not a valid URL" }; }
+  if (u.protocol !== "http:" && u.protocol !== "https:") {
+    return { ok: false, error: `unsupported scheme ${u.protocol} (use http:// or https://)` };
+  }
+  if (u.username || u.password) {
+    return { ok: false, error: "URL must not contain a username/password; use the OAuth fields" };
+  }
+  const host = u.hostname.toLowerCase();
+  const loopback = host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+  if (u.protocol === "http:" && !loopback) {
+    return { ok: false, error: "plain http:// is only allowed for localhost/127.0.0.1; use https:// for remote MCP servers" };
+  }
+  return { ok: true, url: u.href, origin: u.origin, loopback, remote: !loopback };
+}
 
 function render(s) {
   const state = document.getElementById("state");
@@ -30,15 +53,15 @@ function render(s) {
   // Render connector list in the connectors section
   const connList = document.getElementById("conn-list");
   if (connList) {
-    if (!s.connected || !list.length) {
+    if (!list.length) {
       connList.innerHTML = '<div class="conn-empty">No connectors. Run start.bat first.</div>';
     } else {
       connList.innerHTML = list.map((x) => `
         <div class="conn-row ${x.alive ? "conn-alive" : "conn-down"}">
           <span class="conn-dot ${x.alive ? "ok" : "bad"}"></span>
-          <span class="conn-name">${x.id}</span>
-          <span class="conn-tools">${x.alive ? x.tools + " tools" : "down"}</span>
-          <button class="conn-remove" data-id="${x.id}" title="Remove">✕</button>
+          <span class="conn-name" title="${escapeHtml(x.url || "")}">${escapeHtml(x.id)}</span>
+          <span class="conn-tools" title="${escapeHtml(x.error || "")}">${x.alive ? x.tools + " tools" : "down"}</span>
+          <button class="conn-remove" data-id="${escapeHtml(x.id)}" title="Remove">✕</button>
         </div>
       `).join("");
       // Wire remove buttons
@@ -109,7 +132,7 @@ document.getElementById("conn-type").addEventListener("change", (e) => {
   document.getElementById("conn-http-fields").style.display = isHttp ? "block" : "none";
 });
 
-document.getElementById("conn-add-submit").addEventListener("click", () => {
+document.getElementById("conn-add-submit").addEventListener("click", async () => {
   const id = document.getElementById("conn-id").value.trim();
   const type = document.getElementById("conn-type").value;
   const msg = document.getElementById("conn-add-msg");
@@ -129,8 +152,24 @@ document.getElementById("conn-add-submit").addEventListener("click", () => {
       msg.style.color = "var(--bad)";
       return;
     }
+    const checked = validateHttpMcpUrl(url);
+    if (!checked.ok) {
+      msg.textContent = "Invalid URL: " + checked.error;
+      msg.style.color = "var(--bad)";
+      return;
+    }
+    if (checked.remote && chrome.permissions && chrome.permissions.request) {
+      // Remote https MCP: ask only for this origin (optional_host_permissions),
+      // never a permanent <all_urls> grant.
+      const granted = await chrome.permissions.request({ origins: [checked.origin + "/*"] }).catch(() => false);
+      if (!granted) {
+        msg.textContent = "Permission for " + checked.origin + " was not granted; connector not added.";
+        msg.style.color = "var(--bad)";
+        return;
+      }
+    }
     payload.transport = "http";
-    payload.url = url;
+    payload.url = checked.url;
     payload.command = "";
     payload.args = [];
     // OAuth fields (optional)

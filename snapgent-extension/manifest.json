@@ -1,14 +1,8 @@
 {
   "manifest_version": 3,
   "name": "NexusAgent",
-  "version": "4.1.0",
+  "version": "4.1.1",
   "description": "Turn Meta AI or Muse (muse.ai) into a VS Code / Roblox Studio agent through a local bridge.",
-  "browser_specific_settings": {
-    "gecko": {
-      "id": "nexusagent@connector.local",
-      "strict_min_version": "128.0"
-    }
-  },
   "permissions": [
     "storage"
   ],
@@ -18,17 +12,15 @@
     "https://www.muse.ai/*",
     "https://muse.ai/*",
     "http://127.0.0.1/*",
-    "http://localhost/*"
+    "https://127.0.0.1/*",
+    "http://localhost/*",
+    "https://localhost/*"
   ],
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; connect-src 'self' ws://127.0.0.1:17613 http://127.0.0.1:17613 ws://localhost:17613 http://localhost:17613;"
+    "extension_pages": "script-src 'self'; object-src 'self'; connect-src 'self' ws://127.0.0.1:* http://127.0.0.1:* wss://127.0.0.1:* https://127.0.0.1:* ws://localhost:* http://localhost:* wss://localhost:* https://localhost:* https: wss:;"
   },
   "background": {
-    "service_worker": "background.js",
-    "scripts": [
-      "core/guard.js",
-      "background.js"
-    ]
+    "service_worker": "background.js"
   },
   "icons": {
     "16": "icon.png",
@@ -81,5 +73,8 @@
       ],
       "run_at": "document_idle"
     }
+  ],
+  "optional_host_permissions": [
+    "https://*/*"
   ]
 }

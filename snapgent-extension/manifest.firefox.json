@@ -1,0 +1,89 @@
+{
+  "manifest_version": 3,
+  "name": "NexusAgent",
+  "version": "4.1.1",
+  "description": "Turn Meta AI or Muse (muse.ai) into a VS Code / Roblox Studio agent through a local bridge.",
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "https://www.meta.ai/*",
+    "https://meta.ai/*",
+    "https://www.muse.ai/*",
+    "https://muse.ai/*",
+    "http://127.0.0.1/*",
+    "https://127.0.0.1/*",
+    "http://localhost/*",
+    "https://localhost/*"
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'; connect-src 'self' ws://127.0.0.1:* http://127.0.0.1:* wss://127.0.0.1:* https://127.0.0.1:* ws://localhost:* http://localhost:* wss://localhost:* https://localhost:* https: wss:;"
+  },
+  "background": {
+    "scripts": [
+      "core/guard.js",
+      "background.js"
+    ]
+  },
+  "icons": {
+    "16": "icon.png",
+    "48": "icon.png",
+    "128": "icon.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "NexusAgent",
+    "default_icon": {
+      "16": "icon.png",
+      "48": "icon.png",
+      "128": "icon.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.meta.ai/*",
+        "https://meta.ai/*"
+      ],
+      "js": [
+        "core/config.js",
+        "core/antislop-data.js",
+        "core/parser.js",
+        "core/guard.js",
+        "providers/meta.js",
+        "core/main.js"
+      ],
+      "css": [
+        "overlay.css"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://muse.ai/*",
+        "https://www.muse.ai/*"
+      ],
+      "js": [
+        "core/config.js",
+        "core/antislop-data.js",
+        "core/parser.js",
+        "core/guard.js",
+        "providers/muse.js",
+        "core/main.js"
+      ],
+      "css": [
+        "overlay.css"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "optional_host_permissions": [
+    "https://*/*"
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "nexusagent@connector.local",
+      "strict_min_version": "128.0"
+    }
+  }
+}

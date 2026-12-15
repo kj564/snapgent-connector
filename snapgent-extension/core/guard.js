@@ -304,7 +304,32 @@ const ZSGuard = (() => {
     return parts.join(" · ");
   }
 
+  // ── HTTP MCP URL validation ─────────────────────────────────────────
+  // Pure so background, popup and node tests share one rule. HTTP MCP is
+  // user-configured: plaintext http is loopback-only (a local dev server),
+  // anything remote must be https. Embedded credentials are rejected -
+  // use the OAuth fields instead, so secrets never sit in a stored URL.
+  function validateHttpMcpUrl(raw) {
+    let u;
+    try { u = new URL(String(raw || "").trim()); }
+    catch { return { ok: false, error: "not a valid URL" }; }
+    if (u.protocol !== "http:" && u.protocol !== "https:") {
+      return { ok: false, error: `unsupported scheme ${u.protocol} (use http:// or https://)` };
+    }
+    if (u.username || u.password) {
+      return { ok: false, error: "URL must not contain a username/password; use the OAuth fields" };
+    }
+    const host = u.hostname.toLowerCase();
+    const loopback = host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+    if (u.protocol === "http:" && !loopback) {
+      return { ok: false, error: "plain http:// is only allowed for localhost/127.0.0.1; use https:// for remote MCP servers" };
+    }
+    return { ok: true, url: u.href, origin: u.origin, loopback, remote: !loopback };
+  }
+
+
   return {
+    validateHttpMcpUrl,
     mayRetryAfterDisconnect,
     formatRunStats,
     compactCount,

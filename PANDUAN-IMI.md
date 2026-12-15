@@ -61,7 +61,7 @@ jalur Python yang jalan. `vscode_mcp.exe` boleh tetap ada.
 1. Extract zip ke folder tetap, misal `C:\Users\<kamu>\snapgent-muse\`.
 2. Chrome → `chrome://extensions` → nyalakan **Developer mode** →
    **Load unpacked** → pilih folder `snapgent-extension` di dalam hasil
-   extract. Extension **NexusAgent** versi 4.1.0 harus muncul.
+   extract. Extension **NexusAgent** versi 4.1.1 harus muncul.
    - Kalau sebelumnya sudah ada NexusAgent versi lama: hapus dulu yang
      lama, atau klik tombol reload di kartunya setelah menimpa foldernya,
      supaya provider Muse ikut termuat.
@@ -120,7 +120,7 @@ ulang `start.bat` setelah Studio update supaya path MCP-nya segar.
 ## Troubleshooting
 
 - **Bar tidak muncul di muse.ai**: pastikan kamu di tab muse.ai (bukan
-  side panel), extension versi 4.1.0 aktif, lalu refresh tab-nya.
+  side panel), extension versi 4.1.1 aktif, lalu refresh tab-nya.
   Provider Muse memakai deteksi DOM heuristik (DOM muse.ai belum
   terverifikasi langsung saat dibuat). Kalau bar muncul tapi kirim/baca
   pesan gagal, buka console tab (F12) dan jalankan `__zsMuseDiag()` —
@@ -158,8 +158,8 @@ hanya server `vscode` terkonfigurasi dengan **0 tools**, `memory MCP
 skipped`, Roblox belum terkonfigurasi. Kegagalan tes localhost dari
 browser Muse adalah blokir localhost di browser itu, bukan bridge mati.
 
-Versi hasil modifikasi ini: **extension 4.1.0**, **bridge.py
-3.9.14+muse-roblox**. Popup menampilkan `ext v4.1.0 · bridge v...`; kalau
+Versi hasil modifikasi ini: **extension 4.1.1**, **bridge.py
+3.9.14+muse-roblox**. Popup menampilkan `ext v4.1.1 · bridge v...`; kalau
 masih tertulis bridge v3.9.14 tanpa suffix, yang jalan masih `bridge.exe`
 lama (lihat langkah rename di bawah).
 
@@ -210,3 +210,69 @@ terdeteksi), jadi ditulis `memory MCP skipped (memory_mcp not found)`.
 Zip ini menyertakan `memory_mcp.py`, jadi setelah upgrade + Python 3
 terinstall, console harus menulis `memory MCP configured: ...`.
 Kalau masih skipped, cek `py -3 --version` di Command Prompt.
+
+
+## Perbaikan v4.1.1 (error yang kamu temukan, 15 Des 2026)
+
+Dua error saat install v4.1.0 sudah diperbaiki:
+
+1. **`'background.scripts' requires manifest version of 2 or lower`** —
+   manifest Chrome sekarang MV3 bersih: hanya `service_worker`, tanpa
+   `background.scripts` (itu format Firefox; sekarang terpisah di
+   `manifest.firefox.json`, Chrome mengabaikannya). Kamu Chrome-only,
+   jadi tidak ada yang perlu kamu lakukan selain reload extension.
+2. **CSP memblokir `https://localhost:3000/mcp`** — `connect-src`
+   sekarang mengizinkan `http/https/ws/wss` ke `127.0.0.1:*` dan
+   `localhost:*` (semua port lokal), plus `https:`/`wss:` untuk MCP
+   remote. `host_permissions` ditambah `https://127.0.0.1/*` dan
+   `https://localhost/*`. MCP HTTPS remote tidak diminta permanen:
+   saat kamu menambahkannya di popup, Chrome akan meminta izin hanya
+   untuk origin server itu (`optional_host_permissions`).
+   Tradeoff-nya: extension *pages/service worker* sekarang boleh
+   connect ke HTTPS mana pun yang kamu konfigurasi sendiri sebagai
+   HTTP MCP. `script-src` tetap `'self'`, dan kredensial OAuth hanya
+   dikirim ke URL server yang kamu simpan. Plain `http://` ke host
+   non-lokal ditolak validasi; remote wajib `https://`.
+
+### Langkah update dari v4.1.0
+
+1. Extract zip v4.1.1 di `D:\LOL\Downloads\`, pilih Replace
+   (folder di dalam zip tetap `snapgent-connector-main`).
+2. Chrome → `chrome://extensions` → klik **reload** di kartu
+   NexusAgent. Pastikan versinya **4.1.1**. Error
+   `background.scripts` harus hilang.
+3. Soal server basi `https://localhost:3000/mcp`: config itu tersimpan
+   di `chrome.storage` (`httpMcpServers`) dan dicoba tiap startup.
+   Sekarang URL-nya lolos CSP, jadi kalau server lokal di port 3000
+   memang jalan, dia akan connect. Kalau kamu **tidak** memakai server
+   itu, hapus sendiri (tidak dihapus diam-diam): klik ikon NexusAgent
+   → daftar connector → tombol **✕** di baris server itu → konfirmasi.
+   Daftar connector sekarang tetap muncul walau bridge offline, khusus
+   supaya server basi bisa dibersihkan. Setelah dihapus, error-nya
+   tidak akan muncul lagi tiap startup. Kalau server-nya memang kamu
+   pakai tapi lagi mati, log kegagalannya sekarang hanya muncul
+   **satu kali** per sesi dengan petunjuk penghapusan, bukan berulang.
+4. Refresh tab muse.ai, lalu Start seperti biasa.
+
+## Arah v2: daemon outbound relay (tanpa Tailscale)
+
+Kamu mau kebebasan penuh seperti Tailscale tapi tidak mau install
+Tailscale. Desain v2 yang disepakati (belum dibangun di v4.1.1 ini):
+
+- **Daemon kecil di laptop** (tray app Windows) yang *dial-out*
+  WebSocket ke relay (mis. Cloudflare Worker + Durable Object), jadi
+  tidak ada port masuk, tidak perlu Tailscale/VPN, tembus NAT.
+- **Auth**: pairing sekali pakai (kode di laptop dimasukkan di chat),
+  token per-device yang bisa di-revoke dari laptop maupun chat,
+  relay hanya meneruskan frame terenkripsi/tertanda-tangan, tidak
+  menyimpan isi tool call.
+- **Allowlist workspace**: daemon hanya boleh baca/tulis di folder
+  yang kamu pilih; terminal dibatasi command allowlist + approval
+  untuk command destruktif; target Roblox lewat Studio MCP lokal
+  yang sama seperti sekarang.
+- **Approval & revoke**: tool berisiko (tulis file, terminal, publish)
+  minta approval; tombol Stop/revoke di tray mematikan sesi seketika;
+  log lokal semua tool call yang pernah jalan.
+- Hasilnya buat ipayy: tool call native terstruktur tanpa scraping
+  DOM muse.ai dan tanpa suntik hasil ke chat — jalur paling optimal,
+  dengan Snapgent v4.1.1 ini sebagai v1 yang sudah jalan duluan.
