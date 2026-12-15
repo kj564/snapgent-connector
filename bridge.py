@@ -9,6 +9,7 @@ import os
 import re
 import signal
 import socket
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -179,7 +180,7 @@ es.onmessage=()=>{};
 poll(); setInterval(poll,1000);
 </script></body></html>"""
 MCP_PROTOCOL_VERSION = "2024-11-05"
-BRIDGE_VERSION = "3.9.14"
+BRIDGE_VERSION = "3.9.14+muse-roblox"
 MAX_LOG_CHARS = 1000
 MAX_CONCURRENT_REQUESTS = 32
 BIG_PAYLOAD_THREAD_BYTES = 256 * 1024
@@ -1162,7 +1163,38 @@ class Bridge:
         return None, name
 
     async def _studio_status(self) -> Tuple[Optional[bool], Optional[bool], Optional[bool]]:
-        return None, None, None  # Roblox Studio support removed
+        """Probe Roblox Studio: OS process + get_studio_state tool.
+
+        Returns (studio, studio_app, studio_proc). None = unknown (server
+        not configured/alive or tool absent); False = Studio closed, no
+        place open, or its MCP server disabled; True = place usable.
+        Restored 2026-12-15 at the user's request (target reactivated);
+        probe shape follows upstream herdodp/snapgent-connector.
+        """
+        studio_server = self.servers.get("roblox")
+        studio_proc = await _process_running(
+            "RobloxStudioBeta.exe" if os.name == "nt" else "RobloxStudio"
+        )
+        if not studio_server or not studio_server.alive:
+            return None, None, studio_proc
+        if not any(tool["name"] == "get_studio_state" for tool in studio_server.tools):
+            return None, None, studio_proc
+        try:
+            result = await studio_server.call_tool("get_studio_state", {}, 8)
+        except (asyncio.TimeoutError, RuntimeError, OSError, ValueError):
+            return False, studio_proc, studio_proc
+        text = " ".join(
+            item.get("text", "")
+            for item in result.get("content", [])
+            if isinstance(item, dict) and isinstance(item.get("text"), str)
+        )
+        if result.get("isError") or re.search(
+            r"Unable to find an active Studio instance|previously active Studio has disconnected",
+            text,
+            re.IGNORECASE,
+        ):
+            return False, studio_proc, studio_proc
+        return True, True, studio_proc
 
     async def _change_server(
         self, websocket: Any, request: Dict[str, Any], remove: bool
@@ -1234,6 +1266,34 @@ class Bridge:
                 {"type": "server_changed", "id": request_id, "ok": False, "error": str(error)},
             )
 
+
+
+def subprocess_run(command, timeout=5):
+    """Run a short OS probe command, return stdout ('' on any failure)."""
+    try:
+        done = subprocess.run(
+            command, capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=timeout, check=False,
+        )
+        return done.stdout or ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+async def _process_running(image_name: str) -> Optional[bool]:
+    """True/False if a process image is running, None if the probe failed."""
+    def probe() -> Optional[bool]:
+        if os.name == "nt":
+            out = subprocess_run(["tasklist", "/FI", f"IMAGENAME eq {image_name}", "/NH"])
+            if not out:
+                return None
+            return image_name.lower() in out.lower()
+        out = subprocess_run(["pgrep", "-f", image_name])
+        return bool(out.strip())
+    try:
+        return await asyncio.to_thread(probe)
+    except Exception:
+        return None
 
 def _build_stream_app(hub: "EventHub") -> Any:
     """Build the progress app without binding a port.
