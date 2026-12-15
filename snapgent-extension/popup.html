@@ -15,7 +15,7 @@
     .ver{font-size:10px;color:var(--muted)}
     /* Status sekali lihat: Bridge / VS Code / Roblox / GitHub */
     .tiles{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-    .tile{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:10px 12px}
+    .tile{min-width:0;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:10px 12px}
     .tile .name{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:650}
     .tile .sub{margin-top:3px;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     .dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--muted)}
@@ -28,6 +28,7 @@
     button:disabled{opacity:.55;cursor:default}
     .primary{background:var(--accent);border-color:var(--accent);color:#fff;width:100%;padding:10px}
     .row2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+    .row2>*{min-width:0}
     /* Connector */
     .sec-head{display:flex;align-items:center;justify-content:space-between;margin:2px 0 8px}
     .sec-head span{font-size:11px;font-weight:700;letter-spacing:.7px;text-transform:uppercase;color:var(--muted)}
@@ -55,6 +56,7 @@
       font-size:12px;font-family:ui-monospace,Consolas,monospace}
     #add-connector-form input:focus{outline:none;border-color:var(--accent)}
     .preset-row{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}
+    .preset-row>*{min-width:0}
     .preset-btn{padding:8px 4px;font-size:11.5px}
     .preset-btn.active{border-color:var(--accent);color:var(--accent);background:rgba(124,140,255,.13)}
     .conn-hint{font-size:10.5px;color:var(--muted);line-height:1.55;margin-top:6px}
