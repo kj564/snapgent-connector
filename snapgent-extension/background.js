@@ -138,55 +138,92 @@ async function httpMcpRequest(serverId, method, params, timeout = 30000) {
   if (!checked.ok) throw new Error(`Invalid HTTP MCP URL for ${serverId}: ${checked.error}`);
   const isNotification = method.startsWith("notifications/");
   const payload = { jsonrpc: "2.0", method, params };
-  if (!isNotification) {
-    payload.id = srv.nextId++;
-  }
-  const headers = { "Content-Type": "application/json", "Accept": "application/json" };
-  // OAuth support
-  const clientId = srv.env?.MCP_CLIENT_ID;
-  const clientSecret = srv.env?.MCP_CLIENT_SECRET;
-  if (clientId && clientSecret) {
-    const cred = btoa(`${clientId}:${clientSecret}`);
-    headers["Authorization"] = `Basic ${cred}`;
-  }
+  if (!isNotification) payload.id = srv.nextId++;
+  // Bearer token (GitHub preset / custom) or legacy OAuth Basic, built by
+  // guard.js. The token is only ever sent to this server's own URL and is
+  // never logged or included in status.
+  const headers = (typeof ZSGuard !== "undefined" && ZSGuard.buildHttpMcpHeaders)
+    ? ZSGuard.buildHttpMcpHeaders(srv)
+    : { "Content-Type": "application/json", "Accept": "application/json, text/event-stream" };
+  if (srv.sessionId) headers["Mcp-Session-Id"] = srv.sessionId;
+  if (srv.protocolVersion) headers["MCP-Protocol-Version"] = srv.protocolVersion;
+  const redact = (s) => (typeof ZSGuard !== "undefined" && ZSGuard.redactSecrets)
+    ? ZSGuard.redactSecrets(s, srv) : String(s);
+  const describe = (input) => (typeof ZSGuard !== "undefined" && ZSGuard.describeHttpMcpError)
+    ? ZSGuard.describeHttpMcpError(input) : (input.message || `HTTP ${input.status}`);
+  let resp;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeout);
   try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeout);
-    const resp = await fetch(srv.url, {
+    resp = await fetch(srv.url, {
       method: "POST",
       headers,
       body: JSON.stringify(payload),
       signal: ctrl.signal,
     });
-    clearTimeout(timer);
-    if (isNotification) return {};
-    const body = await resp.json();
-    if (body.error) {
-      const msg = body.error.message || JSON.stringify(body.error);
-      throw new Error(msg);
-    }
-    return body.result || {};
   } catch (e) {
-    if (e.name === "AbortError") throw new Error(`HTTP MCP request timed out (${timeout}ms)`);
-    throw new Error(`HTTP request to ${srv.url} failed: ${e.message || e}`);
+    throw new Error(describe({ message: e && e.name === "AbortError"
+      ? `HTTP MCP request timed out (${timeout}ms)` : `Failed to fetch ${srv.url}: ${e.message || e}` }));
+  } finally {
+    clearTimeout(timer);
   }
+  const sessionId = resp.headers && resp.headers.get
+    ? resp.headers.get("mcp-session-id") : null;
+  if (sessionId) srv.sessionId = sessionId;
+  if (isNotification) {
+    if (resp.ok || resp.status === 202) return {};
+    throw new Error(describe({ status: resp.status }));
+  }
+  const text = await resp.text().catch(() => "");
+  if (!resp.ok) {
+    throw new Error(describe({ status: resp.status, detail: redact(text).slice(0, 200) }));
+  }
+  // Streamable HTTP servers answer either plain JSON or an SSE stream
+  // whose data: lines carry JSON-RPC messages; take the one with our id.
+  let body = null;
+  const contentType = (resp.headers && resp.headers.get
+    ? resp.headers.get("content-type") : "") || "";
+  if (contentType.includes("text/event-stream") || /^\s*(event|data):/m.test(text)) {
+    for (const line of text.split(/\r?\n/)) {
+      if (!line.startsWith("data:")) continue;
+      try {
+        const msg = JSON.parse(line.slice(5).trim());
+        if (msg && (msg.id === payload.id || body === null)) body = msg;
+        if (body && body.id === payload.id) break;
+      } catch { /* keep scanning */ }
+    }
+  } else if (text.trim()) {
+    try { body = JSON.parse(text); } catch { body = null; }
+  }
+  if (!body) throw new Error(describe({ message: `Respons server MCP tidak bisa dibaca (bukan JSON/SSE JSON-RPC): ${redact(text).slice(0, 120)}` }));
+  if (body.error) {
+    throw new Error(redact(body.error.message || JSON.stringify(body.error)));
+  }
+  return body.result || {};
 }
 
 async function initHttpServer(serverId, config) {
   const checked = validateHttpMcpUrl(config && config.url);
   if (!checked.ok) {
     httpServers[serverId] = { url: (config && config.url) || "", env: (config && config.env) || {},
-      tools: [], alive: false, nextId: 1, error: checked.error };
+      token: (config && config.token) || "", headers: (config && config.headers) || {},
+      preset: (config && config.preset) || null,
+      tools: [], alive: false, nextId: 1, error: checked.error, sessionId: null, protocolVersion: null };
     logHttpFailureOnce(serverId, httpServers[serverId].url, checked.error);
     return false;
   }
-  httpServers[serverId] = { url: checked.url, env: config.env || {}, tools: [], alive: false, nextId: 1, error: null };
+  httpServers[serverId] = { url: checked.url, env: config.env || {}, token: config.token || "",
+    headers: config.headers || {}, preset: config.preset || null,
+    tools: [], alive: false, nextId: 1, error: null, sessionId: null, protocolVersion: null };
   try {
     const result = await httpMcpRequest(serverId, "initialize", {
       protocolVersion: "2024-11-05",
       capabilities: {},
-      clientInfo: { name: "nexusagent-ext", version: "4.1.1" },
+      clientInfo: { name: "nexusagent-ext", version: "4.3.0" },
     }, 10000);
+    if (result && result.protocolVersion) {
+      httpServers[serverId].protocolVersion = result.protocolVersion;
+    }
     await httpMcpRequest(serverId, "notifications/initialized", {}, 5000);
     const toolsResult = await httpMcpRequest(serverId, "tools/list", {}, 10000);
     httpServers[serverId].tools = toolsResult.tools || [];
@@ -208,11 +245,10 @@ function initAllHttpServers() {
   initHttpPromise = (async () => {
     const data = await chrome.storage.local.get("httpMcpServers");
     const saved = data.httpMcpServers || {};
-    for (const [id, config] of Object.entries(saved)) {
-      if (config.transport === "http" && config.url) {
-        await initHttpServer(id, config);
-      }
-    }
+    // Parallel: one dead/slow server must not delay the others.
+    const entries = Object.entries(saved)
+      .filter(([, config]) => config.transport === "http" && config.url);
+    await Promise.allSettled(entries.map(([id, config]) => initHttpServer(id, config)));
     broadcastStatus();
   })().finally(() => { initHttpPromise = null; });
   return initHttpPromise;
@@ -234,6 +270,9 @@ function getHttpServersStatus() {
   return Object.entries(httpServers).map(([id, srv]) => ({
     id, alive: srv.alive, tools: srv.alive ? srv.tools.length : 0,
     http: true, url: srv.url, error: srv.error || null,
+    preset: srv.preset || null,
+    hasToken: !!(typeof ZSGuard !== "undefined" && ZSGuard.hasHttpMcpToken
+      ? ZSGuard.hasHttpMcpToken(srv) : srv.token),
   }));
 }
 
@@ -549,9 +588,16 @@ function statusObj() {
   return { type: "zs-status", connected, mcpAlive, bridgeVersion, studio: studioConnected, studioApp, studioProc, tools: allTools, servers: allServers };
 }
 
+let lastBroadcastJson = "";
 function broadcastStatus() {
+  // Compute once, skip entirely when nothing changed (heartbeat/studio
+  // probes used to broadcast + tabs.query every 10s regardless).
+  const status = statusObj();
+  const json = JSON.stringify(status);
+  if (json === lastBroadcastJson) return;
+  lastBroadcastJson = json;
   try {
-    chrome.runtime.sendMessage(statusObj()).catch(() => {});
+    chrome.runtime.sendMessage(status).catch(() => {});
   } catch {}
   try {
     if (chrome.tabs && chrome.tabs.query) {
@@ -559,7 +605,7 @@ function broadcastStatus() {
         if (!tabs || (chrome.runtime && chrome.runtime.lastError)) return;
         for (const t of tabs) {
           try {
-            chrome.tabs.sendMessage(t.id, statusObj()).catch(() => {});
+            chrome.tabs.sendMessage(t.id, status).catch(() => {});
           } catch {}
         }
       });
@@ -646,7 +692,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           // HTTP server: store in chrome.storage, init directly (no bridge needed)
           const data = await chrome.storage.local.get("httpMcpServers");
           const saved = data.httpMcpServers || {};
-          saved[msg.server_id] = { transport: "http", url: msg.url, env: msg.env || {} };
+          saved[msg.server_id] = { transport: "http", url: msg.url, env: msg.env || {},
+            token: typeof msg.token === "string" ? msg.token.trim() : "",
+            headers: (msg.headers && typeof msg.headers === "object") ? msg.headers : {},
+            preset: msg.preset || null };
           await chrome.storage.local.set({ httpMcpServers: saved });
           const ok = await initHttpServer(msg.server_id, saved[msg.server_id]);
           sendResponse({ ok, error: ok ? null : ((httpServers[msg.server_id] && httpServers[msg.server_id].error) || "Failed to connect to HTTP MCP server") + " (saved; remove it in the popup if it is stale)" });
@@ -679,9 +728,39 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         }
         break;
       }
+      case "get_antislop": {
+        // Lazy-load the 99KB opt-in antislop bundle only when a tab asks;
+        // served by the worker so it is never web-accessible to pages.
+        try {
+          const resp = await fetch(chrome.runtime.getURL("core/antislop-data.js"));
+          const text = await resp.text();
+          const data = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
+          sendResponse({ ok: true, data });
+        } catch (e) {
+          sendResponse({ ok: false, error: String(e && e.message || e) });
+        }
+        break;
+      }
+      case "test_server": {
+        // Test/Reconnect one HTTP MCP server from its saved config.
+        const data = await chrome.storage.local.get("httpMcpServers");
+        const saved = data.httpMcpServers || {};
+        const config = saved[msg.server_id];
+        if (!config) {
+          sendResponse({ ok: false, error: "Server ini bukan HTTP MCP tersimpan (mungkin stdio/bridge)." });
+          break;
+        }
+        const ok = await initHttpServer(msg.server_id, config);
+        broadcastStatus();
+        sendResponse({ ok, error: ok ? null
+          : ((httpServers[msg.server_id] && httpServers[msg.server_id].error) || "Gagal connect"),
+          tools: ok ? httpServers[msg.server_id].tools.length : 0 });
+        break;
+      }
       case "reconnect":
         reconnectDelay = RECONNECT_MIN;
         connect();
+        initAllHttpServers();
         sendResponse({ ok: true });
         break;
       default:

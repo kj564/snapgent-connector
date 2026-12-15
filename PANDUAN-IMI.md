@@ -40,6 +40,7 @@ memory_mcp.py         <- MCP server memory (punyamu, dipertahankan)
 setup-config.ps1      <- deteksi VS Code + memory + Roblox StudioMCP.exe
 start.bat             <- jalankan ini untuk menyalakan bridge
 tests/                <- smoke test provider Muse
+skills/               <- skill snapgent-mcp-connect (playbook connect MCP)
 PANDUAN-IMI.md        <- file ini
 LICENSE, README.md
 ```
@@ -61,7 +62,7 @@ jalur Python yang jalan. `vscode_mcp.exe` boleh tetap ada.
 1. Extract zip ke folder tetap, misal `C:\Users\<kamu>\snapgent-muse\`.
 2. Chrome → `chrome://extensions` → nyalakan **Developer mode** →
    **Load unpacked** → pilih folder `snapgent-extension` di dalam hasil
-   extract. Extension **NexusAgent** versi 4.1.1 harus muncul.
+   extract. Extension **NexusAgent** versi 4.3.0 harus muncul.
    - Kalau sebelumnya sudah ada NexusAgent versi lama: hapus dulu yang
      lama, atau klik tombol reload di kartunya setelah menimpa foldernya,
      supaya provider Muse ikut termuat.
@@ -254,10 +255,72 @@ Dua error saat install v4.1.0 sudah diperbaiki:
    **satu kali** per sesi dengan petunjuk penghapusan, bukan berulang.
 4. Refresh tab muse.ai, lalu Start seperti biasa.
 
+## Connect MCP server — GitHub tanpa OAuth App/homepage (v4.2.0, UI baru di v4.3.0)
+
+Bingung soal OAuth + homepage URL? Untuk GitHub, kamu **tidak perlu**
+bikin OAuth App, homepage URL, atau callback URL sama sekali. Login
+OAuth 1-klik GitHub MCP hanya untuk host yang punya GitHub/OAuth App
+terdaftar (mis. VS Code). Extension ini tidak terdaftar, jadi jalurnya
+sama seperti Cursor/Claude Code: **fine-grained PAT** sebagai
+`Authorization: Bearer`. Field Client ID/Client Secret lama di popup
+sekarang disembunyikan di bagian "Lanjutan (lama)" — GitHub tidak
+memakainya.
+
+Cara connect GitHub (sekali saja):
+
+1. Buat fine-grained PAT di
+   https://github.com/settings/personal-access-tokens/new — scope
+   minimal **read-only dulu**, expiry pendek (mis. 30 hari). Tambah
+   izin write hanya kalau memang perlu.
+2. Klik ikon **NexusAgent** → **Connector MCP** → **+ Tambah** →
+   preset **GitHub**. Nama `github` dan URL
+   `https://api.githubcopilot.com/mcp/` sudah terisi.
+3. Paste PAT ke field token → **Connect** → setujui izin Chrome untuk
+   `https://api.githubcopilot.com` (izin per-origin, bukan semua situs).
+4. Berhasil: baris `github` hijau + jumlah tools + "token tersimpan".
+   Gagal: pesan error muncul di bawah nama server — **401** = token
+   ditolak/expired, **403** = scope kurang, **404** = URL salah,
+   tidak bisa connect = server/izin host. Perbaiki lalu klik **Test**
+   di baris server itu.
+
+Preset lain: **Localhost** untuk server MCP lokalmu
+(`http://127.0.0.1:3000/mcp`, ganti port/path sesuai servermu; token
+kosongkan kalau tidak diminta) dan **Custom** untuk URL https lain.
+Semua server HTTP sekarang connect **paralel** saat startup, jadi satu
+server mati tidak menahan yang lain.
+
+Keamanan token: PAT hanya disimpan di `chrome.storage.local` di
+browser laptopmu, hanya dikirim ke URL server itu sendiri, tidak
+pernah ditampilkan lagi di UI/log/status (status hanya menulis
+"token tersimpan"), dan field-nya dikosongkan setelah Connect.
+Jangan paste PAT ke chat. Cabut akses: hapus connector (✕) di popup
+dan/atau revoke token-nya di GitHub. Playbook lengkapnya ada di
+`skills/snapgent-mcp-connect/SKILL.md` di dalam zip ini.
+
+Update: extract zip v4.3.0 di `D:\LOL\Downloads\` (Replace),
+reload NexusAgent di `chrome://extensions`, pastikan versi **4.3.0**.
+
+## v4.3.0: UI baru + audit REA + optimalisasi
+
+Popup didesain ulang: status Bridge/VS Code/Roblox/GitHub sekali
+lihat, preset GitHub PAT sebagai jalur utama, error bahasa manusia
++ tombol Test, fitur jarang dipakai disembunyikan di "Lanjutan".
+Bar di tab muse.ai/meta.ai disamakan bahasa visualnya.
+
+Audit mendalam pakai REA terhadap `bridge.exe` (40,7 MB) dan
+`vscode_mcp.exe` (8,4 MB) dari repo: keduanya PyInstaller Python
+3.14 dengan bloat besar (numpy/PIL/pydantic di bridge.exe), exe
+tidak punya gate `ZS_BRIDGE_EXTENSION_IDS`/`ALLOW_ADD_SERVER` dan
+tidak support HTTP MCP. Detail + delta optimalisasi ada di
+`AUDIT-REA.md` di dalam zip. Yang penting buatmu: pastikan
+`bridge.exe` dan `vscode_mcp.exe` lama sudah di-rename, supaya yang
+jalan `bridge.py`/`vscode_mcp.py` dari zip ini.
+
+
 ## Arah v2: daemon outbound relay (tanpa Tailscale)
 
 Kamu mau kebebasan penuh seperti Tailscale tapi tidak mau install
-Tailscale. Desain v2 yang disepakati (belum dibangun di v4.1.1 ini):
+Tailscale. Desain v2 yang disepakati (belum dibangun di v4.3.0 ini):
 
 - **Daemon kecil di laptop** (tray app Windows) yang *dial-out*
   WebSocket ke relay (mis. Cloudflare Worker + Durable Object), jadi
@@ -275,4 +338,4 @@ Tailscale. Desain v2 yang disepakati (belum dibangun di v4.1.1 ini):
   log lokal semua tool call yang pernah jalan.
 - Hasilnya buat ipayy: tool call native terstruktur tanpa scraping
   DOM muse.ai dan tanpa suntik hasil ke chat — jalur paling optimal,
-  dengan Snapgent v4.1.1 ini sebagai v1 yang sudah jalan duluan.
+  dengan Snapgent v4.3.0 ini sebagai v1 yang sudah jalan duluan.

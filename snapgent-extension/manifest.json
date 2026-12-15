@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "NexusAgent",
-  "version": "4.1.1",
+  "version": "4.3.0",
   "description": "Turn Meta AI or Muse (muse.ai) into a VS Code / Roblox Studio agent through a local bridge.",
   "permissions": [
     "storage"
@@ -44,7 +44,6 @@
       ],
       "js": [
         "core/config.js",
-        "core/antislop-data.js",
         "core/parser.js",
         "core/guard.js",
         "providers/meta.js",
@@ -62,7 +61,6 @@
       ],
       "js": [
         "core/config.js",
-        "core/antislop-data.js",
         "core/parser.js",
         "core/guard.js",
         "providers/muse.js",

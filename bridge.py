@@ -223,105 +223,6 @@ def _json_line(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-class MCPHttpServer:
-    """MCP server connected via HTTP (Streamable HTTP transport).
-
-    Supports MCP servers that expose a URL endpoint (e.g. http://localhost:3000/mcp)
-    instead of running as a subprocess. Uses HTTP POST for JSON-RPC requests.
-
-    Config format:
-        {"transport": "http", "url": "http://localhost:3000/mcp"}
-    """
-    def __init__(self, server_id: str, config: Dict[str, Any]) -> None:
-        self.server_id = server_id
-        self.config = config
-        self.url = config.get("url", "")
-        self.tools: List[Dict[str, Any]] = []
-        self._next_id = 1
-        self.error: Optional[str] = None
-        self.ready = False
-
-    @property
-    def alive(self) -> bool:
-        return self.ready
-
-    async def start(self) -> bool:
-        if not self.url:
-            self.error = "HTTP MCP server URL is missing."
-            log(f"[{self.server_id}] {self.error}")
-            return False
-        try:
-            result = await self._http_request("initialize", {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {},
-                "clientInfo": {"name": "nexusagent-bridge", "version": "4.0.0"},
-            })
-            server_info = result.get("serverInfo", {})
-            log(f"[{self.server_id}] HTTP MCP connected: {server_info.get('name', '?')} v{server_info.get('version', '?')}")
-            await self._http_request("notifications/initialized", {})
-            tools_result = await self._http_request("tools/list", {})
-            self.tools = tools_result.get("tools", []) if isinstance(tools_result, dict) else []
-            self.ready = True
-            self.error = None
-            log(f"[{self.server_id}] HTTP MCP ready ({len(self.tools)} tools)")
-            return True
-        except Exception as e:
-            self.error = str(e)
-            self.ready = False
-            log(f"[{self.server_id}] HTTP MCP failed to connect: {self.error}")
-            return False
-
-    async def stop(self) -> None:
-        self.ready = False
-        self.tools = []
-
-    async def _http_request(self, method: str, params: Dict[str, Any], timeout: float = 30) -> Any:
-        """Send a JSON-RPC request via HTTP POST. Notifications (no id) get no response."""
-        import urllib.request
-        is_notification = method.startswith("notifications/")
-        payload = {"jsonrpc": "2.0", "method": method, "params": params}
-        if not is_notification:
-            payload["id"] = self._next_id
-            self._next_id += 1
-        data = json.dumps(payload).encode("utf-8")
-        headers = {"Content-Type": "application/json", "Accept": "application/json"}
-        # OAuth: if client_id/client_secret are in config env, add Basic auth header
-        env = self.config.get("env", {})
-        client_id = env.get("MCP_CLIENT_ID", "")
-        client_secret = env.get("MCP_CLIENT_SECRET", "")
-        if client_id and client_secret:
-            import base64
-            credentials = base64.b64encode(f"{client_id}:{client_secret}".encode()).decode()
-            headers["Authorization"] = f"Basic {credentials}"
-        req = urllib.request.Request(
-            self.url,
-            data=data,
-            headers=headers,
-            method="POST",
-        )
-        try:
-            def _do_request():
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    body = resp.read().decode("utf-8")
-                    return json.loads(body) if body.strip() else {}
-            response = await asyncio.to_thread(_do_request)
-        except Exception as e:
-            raise RuntimeError(f"HTTP request to {self.url} failed: {e}")
-        if is_notification:
-            return {}
-        if "error" in response:
-            detail = response["error"]
-            msg = detail.get("message", str(detail)) if isinstance(detail, dict) else str(detail)
-            raise RuntimeError(msg)
-        return response.get("result", {})
-
-    async def call_tool(self, tool_name: str, arguments: Dict[str, Any], timeout: float) -> Dict[str, Any]:
-        if not self.alive:
-            raise RuntimeError(self.error or f"{self.server_id} HTTP MCP server is offline.")
-        result = await self._http_request("tools/call", {"name": tool_name, "arguments": arguments}, timeout=timeout)
-        return result if isinstance(result, dict) else {"content": [{"text": str(result)}]}
-
-
 class MCPServer:
     def __init__(self, server_id: str, config: Dict[str, Any]) -> None:
         self.server_id = server_id
@@ -664,7 +565,8 @@ class Bridge:
         self.clients = set()
         self._client_lock = asyncio.Lock()
         self._catalog: List[Dict[str, Any]] = []
-        self._last_studio: Optional[bool] = None
+        self._studio_cache: Tuple[float, Tuple[Optional[bool], Optional[bool], Optional[bool]]] = (0.0, (None, None, None))
+        self._studio_lock = asyncio.Lock()
         self.hub = EventHub()
         # Replay guard state, keyed by a monotonic per-connection token instead of
         # id(websocket): the interpreter reuses an object id after a disconnect, and
@@ -693,11 +595,17 @@ class Bridge:
 
     async def start_servers(self) -> None:
         config = self.load_config()
+        # HTTP MCP is handled by the extension (preset GitHub/Localhost/
+        # Custom), never by the bridge: a bridge-side HTTP client was an
+        # ungated SSRF surface duplicating the extension implementation.
+        for server_id, server_config in config.items():
+            if server_config.get("transport") == "http":
+                log(f"[{server_id}] HTTP MCP entry in config.json ignored - "
+                    "add it in the NexusAgent popup instead")
         self.servers = {
-            server_id: (MCPHttpServer(server_id, server_config)
-                        if server_config.get("transport") == "http"
-                        else MCPServer(server_id, server_config))
+            server_id: MCPServer(server_id, server_config)
             for server_id, server_config in config.items()
+            if server_config.get("transport") != "http"
         }
         async def _start_one(server: MCPServer) -> None:
             try:
@@ -1109,6 +1017,12 @@ class Bridge:
             log(f"<- {name} ({text[:120].replace(chr(10), ' ')})")
         except (asyncio.TimeoutError, RuntimeError, OSError, ValueError) as error:
             message = str(error)
+            if isinstance(error, asyncio.TimeoutError) and not message:
+                message = (
+                    f"Tool '{name}' timed out in the bridge. The work may "
+                    "still be running in the MCP server - do not retry a "
+                    "side-effecting command blindly; check state first."
+                )
             end_extra = {"error": message[:200]}
             await self._send_client(
                 websocket,
@@ -1163,6 +1077,23 @@ class Bridge:
         return None, name
 
     async def _studio_status(self) -> Tuple[Optional[bool], Optional[bool], Optional[bool]]:
+        """Cached (8s) + singleflight wrapper around _probe_studio_status.
+
+        The extension heartbeat asks every 10s per client; without this
+        each ask spawned tasklist + a get_studio_state tool call.
+        """
+        cached_at, cached = self._studio_cache
+        if time.time() - cached_at < 8:
+            return cached
+        async with self._studio_lock:
+            cached_at, cached = self._studio_cache
+            if time.time() - cached_at < 8:
+                return cached
+            result = await self._probe_studio_status()
+            self._studio_cache = (time.time(), result)
+            return result
+
+    async def _probe_studio_status(self) -> Tuple[Optional[bool], Optional[bool], Optional[bool]]:
         """Probe Roblox Studio: OS process + get_studio_state tool.
 
         Returns (studio, studio_app, studio_proc). None = unknown (server
@@ -1203,7 +1134,7 @@ class Bridge:
         server_id = request.get("server_id")
         if (
             not isinstance(server_id, str)
-            or server_id == "roblox"
+            or server_id in ("roblox", "vscode", "memory")
             or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", server_id)
         ):
             await self._send_client(
@@ -1217,21 +1148,18 @@ class Bridge:
             if not isinstance(servers, dict):
                 raise RuntimeError("mcpServers must be a JSON object.")
             if remove:
-                if server_id == "vscode":
-                    raise RuntimeError("The VS Code MCP server cannot be removed.")
                 servers.pop(server_id, None)
             else:
                 env = request.get("env", {})
                 if not isinstance(env, dict) or not all(isinstance(k, str) for k in env):
                     raise RuntimeError("MCP server env must be an object.")
 
-                # ── HTTP transport: no command needed, just URL ──────────────
                 transport = request.get("transport", "")
-                url = request.get("url", "")
-                if transport == "http" and url:
-                    # HTTP connectors are safe — no subprocess, just HTTP POST.
-                    # No need for ALLOW_ADD_SERVER gate.
-                    servers[server_id] = {"transport": "http", "url": url, "env": env}
+                if transport == "http":
+                    raise RuntimeError(
+                        "HTTP MCP servers are added in the NexusAgent popup "
+                        "(preset GitHub/Localhost/Custom), not via the bridge."
+                    )
                 else:
                     # ── stdio transport: requires command ────────────────────
                     command = request.get("command", "")
@@ -1241,13 +1169,12 @@ class Bridge:
                     if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
                         raise RuntimeError("MCP server args must be an array of strings.")
                     # add_server is disabled by default for stdio (code execution risk).
-                    # HTTP servers are allowed (no subprocess risk).
                     ALLOW_ADD_SERVER = os.environ.get("ZS_BRIDGE_ALLOW_ADD_SERVER") == "1"
                     if not ALLOW_ADD_SERVER:
                         raise RuntimeError(
                             "add_server for stdio is disabled for security. Edit config.json "
                             "by hand, or set ZS_BRIDGE_ALLOW_ADD_SERVER=1. "
-                            "For HTTP servers, use the HTTP type instead."
+                            "For HTTP servers, use the NexusAgent popup preset instead."
                         )
                     servers[server_id] = {"command": command, "args": args, "env": env}
             temp_path = CONFIG_PATH.with_suffix(".json.tmp")
@@ -1395,7 +1322,7 @@ async def _serve_bridge(bridge_instance: "Bridge", port: int = PORT) -> Any:
     gate = _build_origin_gate()
     options = dict(
         process_request=gate,
-        max_size=128 * 1024 * 1024,
+        max_size=16 * 1024 * 1024,
         max_queue=256,
         ping_interval=20,
         ping_timeout=90,

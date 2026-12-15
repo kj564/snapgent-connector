@@ -87,7 +87,7 @@ assert(!bridge.includes("muse.ai"), "bridge origin policy not loosened for muse.
 // User hit: "'background.scripts' requires manifest version of 2 or lower"
 // and CSP blocking fetch to https://localhost:3000/mcp.
 assert.strictEqual(manifest.manifest_version, 3);
-assert.strictEqual(manifest.version, "4.1.1");
+assert.strictEqual(manifest.version, "4.3.0");
 assert(manifest.background && manifest.background.service_worker === "background.js",
   "MV3 service_worker kept");
 assert(!("scripts" in manifest.background),
@@ -140,5 +140,96 @@ assert(popup.includes("chrome.permissions.request"),
   "popup requests optional host permission for remote https MCP");
 assert(!popup.includes("!s.connected || !list.length"),
   "popup lists connectors (removable) even when bridge offline");
+
+
+// 5) v4.2.0: MCP connect presets + Bearer auth + error translation.
+// GitHub remote MCP: no OAuth App/homepage/callback for this extension;
+// fine-grained PAT as Authorization: Bearer (like Cursor/Claude Code).
+const G = guardSandbox.__ZSGuard;
+const gh = G.httpMcpPreset("github");
+assert(gh, "github preset exists");
+assert.strictEqual(gh.url, "https://api.githubcopilot.com/mcp/");
+assert.strictEqual(gh.auth, "bearer");
+assert.strictEqual(gh.tokenHelpUrl, "https://github.com/settings/personal-access-tokens/new");
+assert(G.validateHttpMcpUrl(gh.url).ok, "github preset URL passes validation");
+assert.strictEqual(G.httpMcpPreset("localhost").url, "http://127.0.0.1:3000/mcp");
+assert(G.httpMcpPreset("custom"), "custom preset exists");
+
+const FAKE = "github_pat_FAKEFAKEFAKE1234567890";
+const headers = G.buildHttpMcpHeaders({ token: FAKE });
+assert.strictEqual(headers.Authorization, `Bearer ${FAKE}`, "Bearer header built from token");
+assert(headers.Accept.includes("text/event-stream"), "Accept offers SSE (streamable HTTP)");
+assert.strictEqual(G.hasHttpMcpToken({ token: FAKE }), true);
+assert.strictEqual(G.hasHttpMcpToken({}), false);
+// Legacy OAuth Basic still works when no token; token wins when both set.
+const basic = G.buildHttpMcpHeaders({ env: { MCP_CLIENT_ID: "id", MCP_CLIENT_SECRET: "secret" } });
+assert(basic.Authorization.startsWith("Basic "), "legacy Basic auth kept");
+const both = G.buildHttpMcpHeaders({ token: FAKE, env: { MCP_CLIENT_ID: "id", MCP_CLIENT_SECRET: "secret" } });
+assert.strictEqual(both.Authorization, `Bearer ${FAKE}`, "Bearer wins over legacy Basic");
+// Custom headers: allowed subset only, cannot override Authorization.
+const custom = G.buildHttpMcpHeaders({ token: FAKE, headers: {
+  "X-Api-Version": "1", Authorization: "Bearer evil", Cookie: "x=1", "Bad Header": "x",
+} });
+assert.strictEqual(custom["X-Api-Version"], "1");
+assert.strictEqual(custom.Authorization, `Bearer ${FAKE}`, "custom header cannot override auth");
+assert(!("Cookie" in custom), "Cookie custom header rejected");
+// Redaction: token never survives into log/status text.
+const redacted = G.redactSecrets(`failed with Bearer ${FAKE} and ${FAKE}`, { token: FAKE });
+assert(!redacted.includes(FAKE), "redactSecrets strips token");
+assert(redacted.includes("[redacted]"));
+// Error translation distinguishes auth vs dead server.
+assert(G.describeHttpMcpError({ status: 401 }).includes("token ditolak"));
+assert(G.describeHttpMcpError({ status: 403 }).includes("scope"));
+assert(G.describeHttpMcpError({ status: 404 }).includes("api.githubcopilot.com"));
+assert(G.describeHttpMcpError({ message: "Failed to fetch" }).includes("server mungkin mati"));
+assert(G.describeHttpMcpError({ message: "timed out" }).includes("Timeout"));
+
+// Background wiring pins.
+assert(bg.includes("Promise.allSettled"), "initAllHttpServers is parallel");
+assert(bg.includes('"test_server"'), "per-server Test/Reconnect message");
+assert(bg.includes("buildHttpMcpHeaders"), "background builds Bearer headers via guard");
+assert(bg.includes("hasToken"), "status exposes hasToken boolean only");
+assert(!/log\([^)]*token/i.test(bg), "background never logs token");
+assert(bg.includes("text/event-stream"), "background parses SSE MCP responses");
+assert(bg.includes("Mcp-Session-Id"), "background keeps MCP session id");
+// Popup wiring pins.
+const popupHtml = read("snapgent-extension/popup.html");
+for (const preset of ["github", "localhost", "custom"]) {
+  assert(popupHtml.includes(`data-preset="${preset}"`), `popup preset button ${preset}`);
+}
+assert(popupHtml.includes('id="conn-token"'), "popup token field");
+assert(popupHtml.includes('type="password" id="conn-token"'), "token field masked");
+assert(popupHtml.includes("tidak</b> butuh ini"), "OAuth fields deprecated with explanation");
+assert(popup.includes("applyPreset"), "popup applies presets");
+assert(popup.includes("personal-access-tokens"), "popup links PAT creation");
+assert(popup.includes("test_server"), "popup Test button wired");
+assert(popup.includes('document.getElementById("conn-token").value = ""'),
+  "popup clears token field after submit");
+// Skill shipped in package.
+const skill = read("skills/snapgent-mcp-connect/SKILL.md");
+assert(skill.includes("name: snapgent-mcp-connect"), "skill frontmatter name");
+assert(skill.includes("api.githubcopilot.com/mcp/"), "skill documents GitHub preset");
+assert(skill.includes("homepage"), "skill explains no OAuth homepage needed");
+
+
+// 6) v4.3.0: UI redesign pins + bridge hardening (REA/audit driven).
+assert(popupHtml.includes('id="dot-github"'), "popup status tile GitHub");
+assert(popupHtml.includes('id="dot-roblox"'), "popup status tile Roblox");
+assert(popupHtml.includes("Lanjutan"), "popup advanced section hidden by default");
+assert(popup.includes("setTile"), "popup renders status tiles");
+const overlay = read("snapgent-extension/overlay.css");
+assert(overlay.includes("v4.3.0 UI refresh"), "overlay bar refresh layer");
+assert(!bridge.includes("class MCPHttpServer"),
+  "bridge HTTP client removed (extension owns HTTP MCP; no SSRF surface)");
+assert(bridge.includes('server_id in ("roblox", "vscode", "memory")'),
+  "builtin servers protected from overwrite/remove");
+assert(bridge.includes("_studio_cache"), "studio_status cached");
+assert(bridge.includes("do not retry a"), "timeout message warns against blind retry");
+assert(bridge.includes("max_size=16 * 1024 * 1024"), "WS frame cap lowered");
+const vscode = read("vscode_mcp.py");
+assert(vscode.includes("_active_folder_cached"), "vscode root probe cached");
+assert(!vscode.includes('_tool("run_command"'), "run_command not advertised");
+assert(!vscode.includes("structuredContent"), "no duplicated result payload");
+assert(vscode.includes("max(1, min(300,"), "run_terminal timeout clamped");
 
 console.log("test-muse-provider: all assertions passed");

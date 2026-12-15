@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import unquote, urlparse
@@ -117,8 +118,22 @@ def _vscode_storage_paths() -> List[Path]:
     ]
 
 
-def get_root() -> Path:
+_root_cache: Dict[str, Any] = {"at": 0.0, "path": None}
+
+
+def _active_folder_cached() -> Optional[Path]:
+    # _vscode_active_folder spawns tasklist + parses storage.json; without
+    # this cache read_files(50) paid that probe 50 times.
+    now = time.monotonic()
+    if now - _root_cache["at"] < 2.0:
+        return _root_cache["path"]
     active = _vscode_active_folder()
+    _root_cache.update(at=now, path=active)
+    return active
+
+
+def get_root() -> Path:
+    active = _active_folder_cached()
     if active is None:
         raise RuntimeError("Open a project folder in VS Code before using the VS Code MCP server.")
     return active.resolve()
@@ -271,11 +286,21 @@ def search_files(path: str, query: str, file_pattern: str = "*", case_sensitive:
     needle = query if case_sensitive else query.lower()
     matches: List[Dict[str, Any]] = []
     files = [target] if target.is_file() else _iter_files(target)
+    scanned = 0
     for file_path in files:
+        if scanned >= 2000:
+            break
         if not fnmatch.fnmatch(file_path.name, file_pattern):
             continue
         try:
-            text = file_path.read_text(encoding="utf-8", errors="replace")
+            if file_path.stat().st_size > 2_000_000:
+                continue
+            scanned += 1
+            with file_path.open("rb") as fh:
+                raw = fh.read(2_000_000)
+            if b"\x00" in raw[:8192]:
+                continue  # binary
+            text = raw.decode("utf-8", errors="replace")
         except OSError:
             continue
         for line_number, line in enumerate(text.splitlines(), start=1):
@@ -296,7 +321,8 @@ def read_file(path: str) -> str:
     target = normalize_target(path, root)
     if not target.is_file():
         raise FileNotFoundError(f"File not found: {path}")
-    content = target.read_text(encoding="utf-8", errors="replace")
+    with target.open("r", encoding="utf-8", errors="replace") as fh:
+        content = fh.read(MAX_FILE_CHARS + 1)
     if len(content) > MAX_FILE_CHARS:
         return content[:MAX_FILE_CHARS] + "\n[truncated]"
     return content
@@ -516,13 +542,13 @@ def run_command(command: str, args: Optional[List[str]] = None) -> str:
 def run_terminal(command: str, timeout: int = 60) -> str:
     """Run ANY shell command in the workspace — full terminal access like Claude Code.
 
-    CODE-ENFORCED SAFETY (not prompt-based):
-    - BLOCKLIST: commands matching dangerous patterns are REJECTED outright.
-      The model cannot override this, regardless of what the prompt says or
-      what a web page injects. This is the 'policy enforced by code' pattern.
-    - WARNLIST: commands that are allowed but get a warning prefix in the output.
-    - The blocklist catches both the command itself and piped/chained variants.
+    This is a FULL trusted terminal, not a sandbox. The blocklist below
+    only catches a few exact destructive spellings (rm -rf /, format C:,
+    shutdown...); equivalent commands in other spellings will run. The
+    real boundary is who may call this tool at all (bridge origin gate +
+    extension), not this denylist.
     """
+    timeout = max(1, min(300, int(timeout or 60)))
     if not command.strip():
         raise ValueError("Command cannot be empty.")
 
@@ -693,7 +719,6 @@ TOOLS = [
     _tool("git_diff", "Show unstaged Git changes, optionally for one workspace path.", {"path": STR}),
     _tool("git_log", "Show recent Git commits.", {"limit": {"type": "integer", "minimum": 1, "maximum": 50}}),
     _tool("git_branches", "List local Git branches.", {}),
-    _tool("run_command", "Run a command with the workspace as its working directory.", {"command": STR, "args": {"type": "array", "items": STR}}, ["command"]),
     _tool("run_terminal", "Run ANY shell command in the workspace (npm, git, python, curl, etc.) — full terminal access.", {"command": STR, "timeout": {"type": "integer", "minimum": 1, "maximum": 300}}, ["command"]),
     _tool("run_project_script", "Run a named safe script (build, check, format, lint, test, typecheck) from package.json.", {"script": STR}, ["script"]),
     _tool("run_tests", "Run the workspace test script, pytest, or .NET tests when configured.", {}),
@@ -766,7 +791,7 @@ def handle_request(request: Dict[str, Any]) -> None:
         return
 
     if method == "tools/list":
-        tools = TOOLS if _vscode_active_folder() is not None else []
+        tools = TOOLS if _active_folder_cached() is not None else []
         send_message({"jsonrpc": "2.0", "id": request_id, "result": {"tools": tools}})
         return
 
@@ -779,7 +804,6 @@ def handle_request(request: Dict[str, Any]) -> None:
                 "id": request_id,
                 "result": {
                     "content": [{"type": "text", "text": text}],
-                    "structuredContent": {"result": output},
                 },
             })
         except Exception as error:

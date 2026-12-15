@@ -2217,8 +2217,32 @@
   const ANTISLOP_KEY = "zsAntislopEnabled";
   const ANTISLOP_TARGETS = ["word", "vscode"];
   let antislopEnabled = false; // off until the user turns it on
+  // v4.3.0: antislop-data.js (99KB, opt-in, word/vscode only) is no longer
+  // a content script on every tab; it is fetched lazily on first use.
+  let antislopLoadPromise = null;
+  function loadAntislop() {
+    if (typeof ZS_ANTISLOP !== "undefined") return Promise.resolve(true);
+    if (!antislopLoadPromise) {
+      // Via background so the data file is never web-accessible to pages.
+      antislopLoadPromise = bg({ type: "get_antislop" })
+        .then((r) => {
+          if (!r || !r.ok || !r.data) throw new Error((r && r.error) || "no antislop data");
+          globalThis.ZS_ANTISLOP = r.data;
+          return true;
+        })
+        .catch((error) => {
+          console.warn("[NexusAgent] Could not load Antislop data:", error);
+          antislopLoadPromise = null;
+          return false;
+        });
+    }
+    return antislopLoadPromise;
+  }
   try {
-    chrome.storage.local.get(ANTISLOP_KEY, (r) => { antislopEnabled = !!(r && r[ANTISLOP_KEY]); });
+    chrome.storage.local.get(ANTISLOP_KEY, (r) => {
+      antislopEnabled = !!(r && r[ANTISLOP_KEY]);
+      if (antislopEnabled) loadAntislop();
+    });
   } catch (error) {
     console.warn("[NexusAgent] Could not load Antislop toggle:", error);
   }
@@ -2231,6 +2255,7 @@
   }
   // Returns { ok:true } or { ok:false, error }. Installing never overwrites an existing skill.
   async function setAntislopEnabled(on) {
+    if (on) await loadAntislop();
     if (on && selectedTargetId === "vscode") {
       const createTool = activeTools().find((t) => bareToolName(t.name) === "create_file");
       if (!createTool) return { ok: false, error: "create_file is not available on this server." };
@@ -4941,49 +4966,6 @@
     // darker than the composer. So collect the background layers from `el` up to
     // the first opaque ancestor and FLATTEN them (alpha compositing) into one solid
     // colour that reproduces the composer's actual appearance.
-    function opaqueBg(el) {
-      const layers = [];
-      let n = el;
-      while (n && n !== document.documentElement) {
-        const c = parseColor(getComputedStyle(n).backgroundColor);
-        if (c && c.a > 0) {
-          layers.push(c);
-          if (c.a >= 0.999) break; // opaque base reached - nothing behind matters
-        }
-        n = n.parentElement;
-      }
-      // Guarantee an opaque base at the bottom of the stack.
-      if (!layers.length || layers[layers.length - 1].a < 0.999) {
-        const base = parseColor(getComputedStyle(document.body).backgroundColor) ||
-                     { r: 255, g: 255, b: 255, a: 1 };
-        layers.push({ r: base.r, g: base.g, b: base.b, a: 1 });
-      }
-      // We collected top-most (el) first, so composite from the opaque base (last)
-      // upward toward el (first).
-      let out = layers[layers.length - 1];
-      for (let i = layers.length - 2; i >= 0; i--) out = blendOver(layers[i], out);
-      return `rgb(${Math.round(out.r)}, ${Math.round(out.g)}, ${Math.round(out.b)})`;
-    }
-    // Parse an rgb()/rgba() computed colour into {r,g,b,a}. Returns null for
-    // "transparent"/unparseable. getComputedStyle always yields rgb/rgba form.
-    function parseColor(c) {
-      if (!c || c === "transparent") return null;
-      const m = c.match(/rgba?\(([^)]+)\)/i);
-      if (!m) return null;
-      const p = m[1].split(",").map((x) => parseFloat(x));
-      return { r: p[0], g: p[1], b: p[2], a: p.length >= 4 ? p[3] : 1 };
-    }
-    // Source-over compositing of a (possibly translucent) fg onto an opaque bg.
-    function blendOver(fg, bg) {
-      const a = fg.a;
-      return {
-        r: fg.r * a + bg.r * (1 - a),
-        g: fg.g * a + bg.g * (1 - a),
-        b: fg.b * a + bg.b * (1 - a),
-        a: 1,
-      };
-    }
-
     function inputCover(on) {
       const ed = P.getEditor();
       // Scrolling up through history hides the busy cover as well: the user is

@@ -308,7 +308,7 @@ const ZSGuard = (() => {
   // Pure so background, popup and node tests share one rule. HTTP MCP is
   // user-configured: plaintext http is loopback-only (a local dev server),
   // anything remote must be https. Embedded credentials are rejected -
-  // use the OAuth fields instead, so secrets never sit in a stored URL.
+  // isi token di field Token, jangan taruh di URL instead, so secrets never sit in a stored URL.
   function validateHttpMcpUrl(raw) {
     let u;
     try { u = new URL(String(raw || "").trim()); }
@@ -317,7 +317,7 @@ const ZSGuard = (() => {
       return { ok: false, error: `unsupported scheme ${u.protocol} (use http:// or https://)` };
     }
     if (u.username || u.password) {
-      return { ok: false, error: "URL must not contain a username/password; use the OAuth fields" };
+      return { ok: false, error: "URL must not contain a username/password; isi token di field Token, jangan taruh di URL" };
     }
     const host = u.hostname.toLowerCase();
     const loopback = host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
@@ -328,8 +328,172 @@ const ZSGuard = (() => {
   }
 
 
+  // ── HTTP MCP presets + auth headers ─────────────────────────────────
+  // One-click presets for the popup. GitHub's remote MCP server uses
+  // one-click OAuth only in hosts with a registered GitHub/OAuth app
+  // (VS Code etc.); this extension is not registered, so - like Cursor /
+  // Claude Code - it authenticates with a fine-grained PAT sent as
+  // Authorization: Bearer. The user never needs to create an OAuth App,
+  // homepage URL, or callback URL for this.
+  const HTTP_MCP_PRESETS = [
+    {
+      id: "github",
+      label: "GitHub",
+      serverId: "github",
+      url: "https://api.githubcopilot.com/mcp/",
+      auth: "bearer",
+      tokenLabel: "Fine-grained PAT GitHub",
+      tokenHelpUrl: "https://github.com/settings/personal-access-tokens/new",
+      hint: "Cukup paste fine-grained PAT. Tidak perlu bikin OAuth App, homepage URL, atau callback URL.",
+    },
+    {
+      id: "localhost",
+      label: "Localhost HTTP MCP",
+      serverId: "local-mcp",
+      url: "http://127.0.0.1:3000/mcp",
+      auth: "optional-bearer",
+      tokenLabel: "Token (kalau server lokalmu memintanya)",
+      tokenHelpUrl: null,
+      hint: "Ganti port/path sesuai server MCP lokalmu, mis. http://127.0.0.1:3000/mcp.",
+    },
+    {
+      id: "custom",
+      label: "Custom",
+      serverId: "",
+      url: "",
+      auth: "optional-bearer",
+      tokenLabel: "Token Bearer (kalau server memintanya)",
+      tokenHelpUrl: null,
+      hint: "URL https untuk server remote; http hanya untuk localhost/127.0.0.1.",
+    },
+  ];
+
+  function httpMcpPreset(id) {
+    return HTTP_MCP_PRESETS.find((p) => p.id === id) || null;
+  }
+
+  // Token may live in config.token (new) or legacy env keys. Never return
+  // it from any status/log path - only buildHttpMcpHeaders may read it.
+  function httpMcpToken(config) {
+    const c = config || {};
+    const env = c.env || {};
+    const t = c.token || env.MCP_BEARER_TOKEN || env.MCP_TOKEN || "";
+    return typeof t === "string" ? t.trim() : "";
+  }
+
+  function hasHttpMcpToken(config) {
+    return !!httpMcpToken(config);
+  }
+
+  const FORBIDDEN_CUSTOM_HEADERS = new Set([
+    "authorization", "cookie", "host", "content-length", "content-type",
+    "accept", "origin", "referer",
+  ]);
+
+  // Build request headers for one HTTP MCP server. Bearer token wins over
+  // legacy OAuth client id/secret (Basic). Custom headers are capped and
+  // cannot override auth/framing headers.
+  function base64Encode(str) {
+    const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let out = "";
+    for (let i = 0; i < str.length; i += 3) {
+      const a = str.charCodeAt(i) & 0xff;
+      const b = i + 1 < str.length ? str.charCodeAt(i + 1) & 0xff : 0;
+      const c = i + 2 < str.length ? str.charCodeAt(i + 2) & 0xff : 0;
+      out += chars[a >> 2] + chars[((a & 3) << 4) | (b >> 4)];
+      out += i + 1 < str.length ? chars[((b & 15) << 2) | (c >> 6)] : "=";
+      out += i + 2 < str.length ? chars[c & 63] : "=";
+    }
+    return out;
+  }
+
+  function buildHttpMcpHeaders(config) {
+    const c = config || {};
+    const env = c.env || {};
+    const headers = {
+      "Content-Type": "application/json",
+      // Streamable HTTP MCP servers may answer JSON or SSE; offer both.
+      "Accept": "application/json, text/event-stream",
+    };
+    const custom = c.headers && typeof c.headers === "object" ? c.headers : {};
+    let added = 0;
+    for (const [name, value] of Object.entries(custom)) {
+      if (added >= 8) break;
+      const key = String(name || "").trim();
+      if (!/^[A-Za-z0-9-]{1,64}$/.test(key)) continue;
+      if (FORBIDDEN_CUSTOM_HEADERS.has(key.toLowerCase())) continue;
+      const v = String(value == null ? "" : value).trim();
+      if (!v || v.length > 512 || /[\r\n]/.test(v)) continue;
+      headers[key] = v;
+      added++;
+    }
+    const token = httpMcpToken(c);
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    } else if (env.MCP_CLIENT_ID && env.MCP_CLIENT_SECRET) {
+      // Legacy config kept working. btoa exists in workers/browsers;
+      // fall back to a tiny encoder so node tests share this exact code.
+      const raw = `${env.MCP_CLIENT_ID}:${env.MCP_CLIENT_SECRET}`;
+      const cred = typeof btoa === "function" ? btoa(raw) : base64Encode(raw);
+      headers["Authorization"] = `Basic ${cred}`;
+    }
+    return headers;
+  }
+
+  // Strip any secret value out of text destined for logs/status/UI.
+  function redactSecrets(text, config) {
+    let out = String(text == null ? "" : text);
+    const c = config || {};
+    const env = c.env || {};
+    for (const secret of [httpMcpToken(c), env.MCP_CLIENT_SECRET]) {
+      if (secret && secret.length >= 4) out = out.split(secret).join("[redacted]");
+    }
+    return out.replace(/Bearer\s+[A-Za-z0-9._~+/=-]{8,}/g, "Bearer [redacted]");
+  }
+
+  // Turn an HTTP status / network failure into an actionable Indonesian
+  // message. Distinguishes auth problems (fix the token) from a dead
+  // server / CORS / CSP / missing host permission (fix the server/URL).
+  function describeHttpMcpError(input) {
+    const i = input || {};
+    const status = Number(i.status) || 0;
+    const detail = i.detail ? `: ${String(i.detail).slice(0, 200)}` : "";
+    if (status === 401) {
+      return "401 Unauthorized — token ditolak. Cek token/PAT masih berlaku (belum expired/dicabut) dan ter-copy utuh, lalu Test lagi" + detail;
+    }
+    if (status === 403) {
+      return "403 Forbidden — token diterima tapi izin/scope kurang, atau server menolak origin ini. Tambahkan scope minimal yang dibutuhkan (untuk GitHub: repository permissions read-only dulu), lalu Test lagi" + detail;
+    }
+    if (status === 404) {
+      return "404 Not Found — URL MCP kemungkinan salah path. Cek URL persisnya (GitHub: https://api.githubcopilot.com/mcp/)" + detail;
+    }
+    if (status === 429) {
+      return "429 Too Many Requests — kena rate limit. Tunggu sebentar, lalu Test lagi" + detail;
+    }
+    if (status >= 500) {
+      return `${status} — server MCP-nya error di sisi server. Coba lagi nanti; tokenmu kemungkinan bukan masalahnya` + detail;
+    }
+    if (status > 0) {
+      return `HTTP ${status} dari server MCP` + detail;
+    }
+    const msg = String(i.message || i.detail || "");
+    if (/timed out|timeout|abort/i.test(msg)) {
+      return "Timeout — server MCP tidak menjawab. Kalau localhost, pastikan servernya jalan dan port-nya benar";
+    }
+    if (/failed to fetch|network|cors|csp|content security|blocked/i.test(msg)) {
+      return "Tidak bisa connect (network/CORS/CSP/izin host). Kalau localhost: server mungkin mati atau port salah. Kalau remote https: pastikan izin host untuk origin itu sudah kamu setujui di popup";
+    }
+    return msg || "Gagal connect ke server MCP";
+  }
+
   return {
     validateHttpMcpUrl,
+    HTTP_MCP_PRESETS,
+    httpMcpPreset,
+    hasHttpMcpToken,
+    buildHttpMcpHeaders,
+    redactSecrets,
+    describeHttpMcpError,
     mayRetryAfterDisconnect,
     formatRunStats,
     compactCount,

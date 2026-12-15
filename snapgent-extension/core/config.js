@@ -8,7 +8,6 @@ const ZS = (() => {
 
   // Display name + unique marker injected at the top of the system prompt so the
   // content script can reliably recognise (and camouflage) the bootstrap turn.
-  const APP_NAME = "NexusAgent";
   const SYS_MARKER = "⟦NA-SYS⟧";
   // A re-statement of the system prompt mid-session (see withSysResend in
   // core/main.js). It carries SYS_MARKER TOO - that is what drives camouflage
@@ -396,19 +395,7 @@ IMPORTANT: Your very first action is to write \`list_commands\` with no params (
     );
   }
 
-  // One-line memory nudge, appended to the periodic reminder, so the model keeps
-  // its project memory current without us forcing a write. Clearly framed as an
-  // optional reminder, NOT a command to run right now.
-  function memoryNudge() {
-    return (
-      "(Reminder: if you've learned anything DURABLE about this project since your last memory update " +
-      "(architecture, where things live, conventions, decisions, user preferences), update your shared project memory at " +
-      "game.ServerStorage.NexusAgent.Memory with multi_edit - only useful, lasting facts. If nothing changed, ignore this.)"
-    );
-  }
-
   return {
-    APP_NAME,
     SYS_MARKER,
     RESEND_MARKER,
     FEEDBACK,
@@ -416,7 +403,6 @@ IMPORTANT: Your very first action is to write \`list_commands\` with no params (
     buildSystemPrompt,
     compactTools,
     toolsReminder,
-    memoryNudge,
     TOOL_NOTES,
   };
 })();
